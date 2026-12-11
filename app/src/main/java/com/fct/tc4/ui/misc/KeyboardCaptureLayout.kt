@@ -32,6 +32,8 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import com.fct.tc4.R
 import com.gaurav.avnc.ui.vnc.VncActivity
+import com.gaurav.avnc.vnc.XKeySym
+import com.gaurav.avnc.vnc.XTKeyCode
 
 /**
  * 顯示前端（AVNC、Termux:X11）都是外部依賴，這裡描述怎麼從外面找到畫面、把按鍵交給它。
@@ -57,9 +59,15 @@ abstract class CaptureFrontend {
     private class Avnc(private val activity: VncActivity) : CaptureFrontend() {
         override val remoteView: View? get() = activity.findViewById(com.gaurav.avnc.R.id.frame_view)
         override val usesSamsungCapture get() = activity.viewModel.connected
-        override fun sendKey(event: KeyEvent) =
-            if (event.action == KeyEvent.ACTION_DOWN) activity.onKeyDown(event.keyCode, event)
+        override fun sendKey(event: KeyEvent): Boolean {
+            val isDown = event.action == KeyEvent.ACTION_DOWN
+            // AVNC 把 PrtSc 對應到 Sys_Req，但 Linux 桌面的截圖快捷鍵認的是 Print
+            if (event.keyCode == KeyEvent.KEYCODE_SYSRQ) return activity.viewModel.messenger
+                ?.sendKey(XKeySym.XK_Print, XTKeyCode.fromAndroidScancode(event.scanCode), isDown) == true
+
+            return if (isDown) activity.onKeyDown(event.keyCode, event)
             else activity.onKeyUp(event.keyCode, event)
+        }
     }
 
     private class TermuxX11(private val activity: com.termux.x11.MainActivity) : CaptureFrontend() {
