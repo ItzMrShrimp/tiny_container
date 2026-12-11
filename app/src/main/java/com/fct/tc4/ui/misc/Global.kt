@@ -80,6 +80,10 @@ object Global {
         get() = sharedPrefs.getBoolean("auto_check_update", true)
         set(value) = sharedPrefs.edit { putBoolean("auto_check_update", value) }
 
+    var captureSystemKeys: Boolean
+        get() = sharedPrefs.getBoolean("capture_system_keys", true)
+        set(value) = sharedPrefs.edit { putBoolean("capture_system_keys", value) }
+
     lateinit var appContext: Context
 
     var terminalSession: TerminalSession? = null

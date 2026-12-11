@@ -76,6 +76,7 @@ class SettingsViewModel(
             "reset_bootstrap" -> Global.shouldResetBootstrap = newChecked
             "use_legacy_proot" -> Global.useLegacyProot = newChecked
             "auto_check_update" -> Global.autoCheckUpdate = newChecked
+            "capture_system_keys" -> Global.captureSystemKeys = newChecked
         }
         refresh()
     }
@@ -98,6 +99,12 @@ class SettingsViewModel(
                 titleRes = R.string.tc4_settings_auto_launch_gui_title,
                 descriptionRes = R.string.tc4_settings_auto_launch_desc,
                 isChecked = Global.autoLaunchGui
+            ),
+            SwitchSetting(
+                id = "capture_system_keys",
+                titleRes = R.string.tc4_settings_capture_keys_title,
+                descriptionRes = R.string.tc4_settings_capture_keys_desc,
+                isChecked = Global.captureSystemKeys
             ),
             SwitchSetting(
                 id = "use_legacy_proot",
