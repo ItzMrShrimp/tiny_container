@@ -45,11 +45,10 @@ object ChrootBackend {
     private const val START_TIMEOUT_MS = 45_000L
     private const val FALLBACK_TIMEOUT_MS = 10_000L
     private const val STOP_TIMEOUT_MS = 15_000L
+    /** supervisor.sh stop 最多等 supervisor 30 秒、其他 supervisor 各 30 秒，再加上清殘留 */
+    private const val ROOT_STOP_TIMEOUT_MS = 120_000L
     /** log 保留幾代（log.1 是上一次） */
     private const val LOG_GENERATIONS = 3
-
-    private val PID = Regex("\\d+")
-    private val NAMESPACE = Regex("mnt:\\[\\d+]")
 
     /** 停止要在離開容器頁之後繼續進行，不能跟著 ViewModel 取消 */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -245,6 +244,10 @@ object ChrootBackend {
         if (!temp.renameTo(File(dir, "supervisor.sh"))) throw IllegalStateException("cannot install supervisor.sh")
     }
 
+    /** 以 root 執行 `supervisor.sh <dir> <args>` 的指令；[args] 只能含檢查過的內容 */
+    private fun supervisorCommand(dir: File, args: String) =
+        "/system/bin/sh ${shellQuote("$dir/supervisor.sh")} ${shellQuote(dir.path)} $args"
+
     /**
      * 開機腳本：以 root 執行 supervisor；它沒有開始執行 chroot 時，改用原本的 proot 指令。
      * `$$` 是終端機 shell 的 pid，supervisor 用它進入 App 的 mount namespace。
@@ -284,9 +287,11 @@ object ChrootBackend {
         Log.w(TAG, "chroot did not start in ${START_TIMEOUT_MS}ms, cancelling")
         File(dir, "cancel").createNewFile()
         val state = readState(dir)
-        val pid = state.getOrNull(1)
-        if (state.firstOrNull() in setOf("starting", "mounting") && pid != null && pid.all { it.isDigit() }) {
-            RootShell.run("grep -q supervisor.sh /proc/$pid/cmdline && kill -TERM $pid", 10_000)
+        if (state != null && state.isRunning && state.pid != null && state.start != null) {
+            // supervisor.sh stop 會核對 pid 的啟動時間和命令列，不會停到別的程序
+            runCatching { copySupervisor(context, dir) }.onSuccess {
+                RootShell.run(supervisorCommand(dir, "stop ${state.pid} ${state.start}"), ROOT_STOP_TIMEOUT_MS)
+            }
         }
         // su 的用戶端以 App 的 uid 執行時，直接結束它，開機腳本就會繼續往下改用 proot
         Global.terminalSession?.pid?.let { shell ->
@@ -299,48 +304,55 @@ object ChrootBackend {
     }
 
     /**
-     * 停止 chroot：以 root 對 supervisor 送 SIGTERM，它會結束 namespace 裡的程序並卸載。
-     * root 已經失效時改對 guest 送 SIGHUP 再 SIGKILL（同一個 uid），guest 結束後 supervisor 一樣會清理。
-     * 在背景執行，不阻塞呼叫端。
+     * 停止 chroot：state 在這裡同步讀取，背景以 root 執行 `supervisor.sh stop <pid> <啟動時間>`，
+     * 它核對過才送 SIGTERM，等 supervisor 清理完，再清掉其他 supervisor 和 chroot 裡殘留的程序。
+     * root 已經失效時，改對 guest 送 SIGHUP 再 SIGKILL（同一個 uid，核對過 parent 和啟動時間）。
      */
     fun stop(context: Context, code: String) {
-        val dir = stateDir(context, code)
+        val app = context.applicationContext
+        val dir = stateDir(app, code)
+        val state = readState(dir)
+        Log.i(TAG, "Stopping chroot, state: ${state ?: "none"}")
         scope.launch {
-            val state = readState(dir)
-            if (state.firstOrNull() !in setOf("mounting", "ready")) return@launch
-            val pid = state.getOrNull(1)
-            val ns = state.getOrNull(2)
-            // state 檔在 App 的目錄裡，guest 也寫得到，送進 root shell 前先檢查格式
-            if (pid == null || ns == null || !PID.matches(pid) || !NAMESPACE.matches(ns)) {
-                Log.w(TAG, "Unexpected state: ${state.joinToString(" ")}")
-                return@launch
-            }
-            Log.i(TAG, "Stopping supervisor $pid")
-            val command = "if [ \"\$(readlink /proc/$pid/ns/mnt)\" = '$ns' ]; then kill -TERM $pid; fi; exit 0"
-            if (RootShell.run(command, 20_000)?.isSuccess != true) {
-                Log.w(TAG, "Cannot stop the supervisor as root, signalling the guest instead")
-                state.getOrNull(3)?.takeIf { PID.matches(it) }?.toInt()?.let { guest ->
-                    if (parentOf(guest) == pid.toInt()) {
-                        runCatching { Os.kill(guest, OsConstants.SIGHUP) }
-                        delay(1_000)
-                        runCatching { Os.kill(guest, OsConstants.SIGKILL) }
-                    } else {
-                        Log.w(TAG, "Guest $guest is not a child of $pid, leaving it alone")
-                    }
-                }
-            }
-            val deadline = System.currentTimeMillis() + STOP_TIMEOUT_MS
-            while (System.currentTimeMillis() < deadline && readState(dir).firstOrNull() != "stopped") {
-                delay(200)
-            }
-            Log.i(TAG, "State after stopping: ${readState(dir).joinToString(" ")}")
+            runCatching { stopSupervisor(app, dir, state) }.onFailure { Log.w(TAG, "Cannot stop chroot", it) }
         }
+    }
+
+    private suspend fun stopSupervisor(context: Context, dir: File, state: ChrootState?) {
+        // 還在啟動中的 supervisor 看到 cancel 就不會啟動 guest
+        if (state?.word == "starting" || state?.word == "mounting") {
+            runCatching { File(dir, "cancel").createNewFile() }
+        }
+        val target = state?.takeIf { it.isRunning && it.pid != null && it.start != null }
+        val args = if (target != null) "stop ${target.pid} ${target.start}" else "stop"
+        val copied = runCatching { copySupervisor(context, dir) }.onFailure { Log.w(TAG, "Cannot copy supervisor.sh", it) }
+        if (copied.isSuccess && RootShell.run(supervisorCommand(dir, args), ROOT_STOP_TIMEOUT_MS)?.isSuccess == true) {
+            Log.i(TAG, "State after stopping: ${readState(dir) ?: "none"}")
+            return
+        }
+        if (target == null) return
+        Log.w(TAG, "Cannot stop the supervisor as root, signalling the guest instead")
+        val guest = target.guest
+        if (guest != null && parentOf(guest) == target.pid && startTimeOf(guest) == target.guestStart) {
+            runCatching { Os.kill(guest, OsConstants.SIGHUP) }
+            delay(1_000)
+            runCatching { Os.kill(guest, OsConstants.SIGKILL) }
+        } else {
+            Log.w(TAG, "Guest $guest is not the child of ${target.pid}, leaving it alone")
+        }
+        val deadline = System.currentTimeMillis() + STOP_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            val now = readState(dir)
+            if (now?.word == "stopped" && now.pid == target.pid) return
+            delay(200)
+        }
+        Log.w(TAG, "Supervisor ${target.pid} did not report stopped, state: ${readState(dir) ?: "none"}")
     }
 
     private suspend fun waitForState(context: Context, dir: File, timeoutMs: Long): StartResult? {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
-            val state = readState(dir).firstOrNull()
+            val state = readState(dir)?.word
             when {
                 state == "ready" || (state == "stopped" && File(dir, "started").exists()) -> {
                     Log.i(TAG, "chroot started")
@@ -357,11 +369,11 @@ object ChrootBackend {
         return null
     }
 
-    private fun readState(dir: File): List<String> =
-        runCatching { File(dir, "state").readText().trim().split(" ") }.getOrDefault(emptyList())
+    private fun readState(dir: File): ChrootState? =
+        ChrootState.parse(runCatching { File(dir, "state").readText() }.getOrNull())
 
     /**
-     * 上一次的 state 留給 supervisor 判斷是否要先結束舊的程序。
+     * 啟動前清掉上一次的結果。state 改名成 state.old 只是留著查問題，supervisor 不靠它找舊的程序。
      * log 保留 [LOG_GENERATIONS] 代：log.1 是上一次，依序往後推。
      */
     private fun resetState(dir: File) {
@@ -417,6 +429,10 @@ object ChrootBackend {
         File("/proc").listFiles().orEmpty().filter { f -> f.name.all { it.isDigit() } }.mapNotNull { proc ->
             proc.name.toInt().takeIf { parentOf(it) == pid }
         }
+
+    /** 程序的啟動時間；讀不到時傳回 null */
+    private fun startTimeOf(pid: Int): Long? =
+        runCatching { ChrootState.startTime(File("/proc/$pid/stat").readText()) }.getOrNull()
 
     /** 讀不到（程序不存在或沒有權限）時傳回 null */
     private fun parentOf(pid: Int): Int? = runCatching {

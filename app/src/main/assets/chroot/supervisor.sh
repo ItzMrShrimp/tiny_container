@@ -24,13 +24,20 @@
 #
 #   sh supervisor.sh <狀態目錄> start <終端機 shell 的 pid>
 #   sh supervisor.sh <狀態目錄> fix-owner
+#   sh supervisor.sh <狀態目錄> stop [<supervisor pid> <啟動時間>]
 #
 # 狀態目錄裡由 App 準備的檔案：
 #   config.sh  ROOT、MODE、APP_UID 等設定
 #   mounts     每行「種類<TAB>來源<TAB>guest 路徑」，依序掛載
 #   guest.sh   用 set -- 設定要在 chroot 裡執行的指令
 # 這個腳本寫出的檔案：
-#   state      starting / mounting / ready <pid> <namespace> <guest pid> / stopped，App 讀它判斷進度
+#   state      App 讀它判斷進度，一行：
+#                starting <pid> <啟動時間>
+#                mounting <pid> <啟動時間> <namespace>
+#                ready    <pid> <啟動時間> <namespace> <guest pid> <guest 啟動時間>
+#                stopped  <pid> <啟動時間>
+#              啟動時間是 /proc/<pid>/stat 的第 22 欄。pid 和 namespace 的 inode 都會被重複使用，
+#              所以一律用「pid + 啟動時間」認程序。每個 supervisor 只改自己的 state（見 set_state）。
 #   reason     失敗原因代號（root、namespace、mount、identity、cancelled）
 #   started    chroot 已經開始執行，開機腳本看不到它就改用 proot
 #   owner-fix  維護模式開始後建立，fix-owner 完成後刪除
@@ -38,6 +45,9 @@
 #
 # 掛載只做在私有的 mount namespace 裡，所有程序結束後核心會自動收掉；
 # 停止時仍然會先結束 namespace 裡的程序，再由內往外卸載。
+#
+# 這個腳本只靠 /proc 找程序，不依賴 state：start 和 stop 都會清掉這個狀態目錄留下的
+# 其他 supervisor，以及 root 目錄是這個 rootfs 的所有程序（見 stop_leftovers）。
 
 DIR=$1
 STAGE=$2
@@ -62,6 +72,8 @@ umask 022
 TAB=$(printf '\t')
 PRIVATE=0
 MY_NS=
+# 比對其他 supervisor 的命令列時用實際路徑（/data/user/0 其實是 /data/data 的連結）
+REAL_DIR=$(readlink -f "$DIR")
 
 # ---------- 共用 ----------
 
@@ -88,8 +100,42 @@ own() {
     return 0
 }
 
+# 程序的啟動時間（/proc/<pid>/stat 第 22 欄）。第 2 欄的程式名稱可能含空白和括號，所以從最後一個「) 」之後算
+start_time() {
+    local stat
+    stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+    stat=${stat##*) }
+    # shellcheck disable=SC2086  # 刻意依空白切開
+    set -- $stat
+    [ "$#" -ge 20 ] || return 1
+    printf '%s\n' "${20}"
+}
+
+# pid 是否還是同一個程序（啟動時間相同）；pid 不是數字時當作不在
+is_alive() {
+    case "$1" in
+    '' | *[!0-9]*) return 1 ;;
+    esac
+    [ -n "$2" ] && [ "$(start_time "$1")" = "$2" ]
+}
+
+MY_START=$(start_time "$$")
+
+write_state() {
+    printf '%s\n' "$*" >"$DIR/state.tmp.$$" && own "$DIR/state.tmp.$$" && mv -f "$DIR/state.tmp.$$" "$DIR/state"
+}
+
+# 只改自己的 state：state 不存在、記錄的是自己，或記錄的程序已經不在了才寫入。
+# 被取代的舊 supervisor 清理完時不能把新的 state 蓋成 stopped，否則 App 會以為容器已經停了。
 set_state() {
-    printf '%s\n' "$*" >"$DIR/state.tmp" && own "$DIR/state.tmp" && mv -f "$DIR/state.tmp" "$DIR/state"
+    local pid start
+    if [ -f "$DIR/state" ] && read -r _ pid start _ <"$DIR/state"; then
+        if { [ "$pid" != "$$" ] || [ "$start" != "$MY_START" ]; } && is_alive "$pid" "$start"; then
+            log "state belongs to $pid, not writing: $*"
+            return 0
+        fi
+    fi
+    write_state "$@"
 }
 
 # fail <原因代號> <說明>
@@ -133,26 +179,146 @@ check_root_dir() {
     [ -n "$ROOT" ] && [ "$ROOT" != / ] && [ -d "$ROOT" ] && [ -d "$ROOT/etc" ]
 }
 
-# ---------- 停止前一次留下的 supervisor ----------
+# ---------- 找程序 ----------
+# Android 上一次有上千個程序，每個程序各跑一次 readlink 或 cat 要好幾秒，
+# 所以一次用 ls -l 或 stat 讀完所有程序，再在 shell 裡過濾。
 
-stop_previous() {
-    local word pid ns i
-    [ -f "$DIR/state.old" ] || return 0
-    read -r word pid ns _ <"$DIR/state.old"
-    case "$word" in
-    mounting | ready) ;;
-    *) return 0 ;;
+# 列出 mount namespace 是 $1 的程序（自己除外），每行一個 pid。
+# 結果可能含有已經結束的暫時程序（例如 ls 自己），使用前要再確認。
+pids_in_ns() {
+    local line pid
+    # shellcheck disable=SC2012  # 只解析 /proc 底下固定格式的名稱
+    ls -l /proc/[0-9]*/ns/mnt 2>/dev/null | while IFS= read -r line; do
+        case "$line" in
+        *" -> $1") ;;
+        *) continue ;;
+        esac
+        pid=${line%/ns/mnt -> *}
+        pid=${pid##*/proc/}
+        [ "$pid" = "$$" ] || printf '%s\n' "$pid"
+    done
+}
+
+# 列出 root 目錄是這個 rootfs 的程序（也就是 chroot 裡的程序），每行一個 pid。
+# 用 stat -L 比對 device 和 inode，不比對路徑字串。
+pids_in_root() {
+    local want name dev ino
+    want=$(stat -L -c '%d %i' "$ROOT" 2>/dev/null) || return 0
+    [ -n "$want" ] || return 0
+    stat -L -c '%n %d %i' /proc/[0-9]*/root 2>/dev/null | while read -r name dev ino; do
+        [ "$dev $ino" = "$want" ] || continue
+        name=${name%/root}
+        printf '%s\n' "${name#/proc/}"
+    done
+}
+
+# pid 是這個狀態目錄的 supervisor 時，印出它的階段（start、level 或 inner）
+supervisor_stage() {
+    local a1 a2 a3 a4
+    {
+        IFS= read -r a1
+        IFS= read -r a2
+        IFS= read -r a3
+        IFS= read -r a4
+    } <<EOF
+$(tr '\0' '\n' <"/proc/$1/cmdline" 2>/dev/null)
+EOF
+    [ -n "$a1" ] || return 1
+    case "$a2" in
+    */supervisor.sh) ;;
+    *) return 1 ;;
     esac
-    [ -n "$pid" ] && [ -n "$ns" ] || return 0
-    [ "$(readlink "/proc/$pid/ns/mnt" 2>/dev/null)" = "$ns" ] || return 0
+    [ "$(readlink -f "$a3" 2>/dev/null)" = "$REAL_DIR" ] || return 1
+    case "$a4" in
+    start | level | inner) printf '%s\n' "$a4" ;;
+    *) return 1 ;;
+    esac
+}
+
+# 列出這個狀態目錄的其他 supervisor，每行「pid 階段」。
+# 先挑出執行 $SYS_SH 的程序（通常只有幾個），再逐一核對命令列。
+other_supervisors() {
+    local sh line pid stage
+    sh=$(readlink -f "$SYS_SH")
+    # shellcheck disable=SC2012  # 只解析 /proc 底下固定格式的名稱
+    ls -l /proc/[0-9]*/exe 2>/dev/null | while IFS= read -r line; do
+        case "$line" in
+        *" -> $sh") ;;
+        *) continue ;;
+        esac
+        pid=${line%/exe -> *}
+        pid=${pid##*/proc/}
+        [ "$pid" = "$$" ] && continue
+        stage=$(supervisor_stage "$pid") && printf '%s %s\n' "$pid" "$stage"
+    done
+}
+
+# ---------- 停止其他 supervisor 和殘留的程序 ----------
+
+# stop_supervisor <pid> <啟動時間> <最多等幾個 0.1 秒>
+# 送 TERM，它的 cleanup 會結束自己 namespace 裡的程序並卸載；等太久就 KILL，
+# 它的掛載在私有 namespace 裡，namespace 裡的程序都結束後核心會收掉。
+stop_supervisor() {
+    local pid="$1" start="$2" limit="$3" i=0
     log "stopping the previous supervisor $pid"
     kill -TERM "$pid" 2>/dev/null
-    i=0
-    while [ -d "/proc/$pid" ] && [ "$i" -lt 100 ]; do
+    while [ "$i" -lt "$limit" ] && is_alive "$pid" "$start"; do
         sleep 0.1
         i=$((i + 1))
     done
-    [ -d "/proc/$pid" ] && warn "previous supervisor $pid is still running"
+    if is_alive "$pid" "$start"; then
+        warn "supervisor $pid did not stop in $((limit / 10)) seconds, killing it"
+        kill -KILL "$pid" 2>/dev/null
+    else
+        log "supervisor $pid stopped"
+    fi
+}
+
+# 清掉這個狀態目錄留下的其他 supervisor，以及 root 目錄是這個 rootfs 的所有程序。
+# 呼叫時新的 guest 還沒啟動（start）或已經不要了（stop），所以找到的都是殘留。
+# 維護模式的 guest 是 root，所以不限定 uid。
+stop_leftovers() {
+    local limit="$1" pid stage start pids sig i
+    while read -r pid stage; do
+        [ -n "$pid" ] || continue
+        start=$(start_time "$pid") || continue
+        log "found another supervisor $pid ($stage)"
+        stop_supervisor "$pid" "$start" "$limit"
+    done <<EOF
+$(other_supervisors)
+EOF
+    for sig in TERM KILL; do
+        # 每一輪重新找，不對可能已經被重複使用的 pid 送訊號
+        pids=$(pids_in_root)
+        [ -n "$pids" ] || return 0
+        # shellcheck disable=SC2086  # 刻意依空白切開
+        log "sending SIG$sig to leftover processes in the rootfs:" $pids
+        for pid in $pids; do
+            kill "-$sig" "$pid" 2>/dev/null
+        done
+        [ "$sig" = KILL ] && return 0
+        i=0
+        while [ "$i" -lt 30 ] && [ -n "$(pids_in_root)" ]; do
+            sleep 0.1
+            i=$((i + 1))
+        done
+    done
+}
+
+# state 記錄的 supervisor 已經不在時標成 stopped（保留原本的 pid 和啟動時間）
+mark_stopped() {
+    local word pid start
+    [ -f "$DIR/state" ] || return 0
+    read -r word pid start _ <"$DIR/state" || return 0
+    case "$word" in
+    starting | mounting | ready) ;;
+    *) return 0 ;;
+    esac
+    is_alive "$pid" "$start" && return 0
+    case "$pid$start" in
+    *[!0-9]*) write_state stopped ;;
+    *) write_state "stopped $pid $start" ;;
+    esac
 }
 
 # ---------- 掛載 ----------
@@ -311,14 +477,11 @@ do_mounts() {
 
 # 結束和自己在同一個私有 namespace 裡的所有程序
 kill_namespace() {
-    local sig p pid found i
+    local sig pid found i
     [ "$PRIVATE" = 1 ] && [ -n "$MY_NS" ] || return 0
     for sig in TERM KILL; do
         found=
-        for p in /proc/[0-9]*; do
-            pid=${p#/proc/}
-            [ "$pid" = "$$" ] && continue
-            [ "$(readlink "$p/ns/mnt" 2>/dev/null)" = "$MY_NS" ] || continue
+        for pid in $(pids_in_ns "$MY_NS"); do
             kill "-$sig" "$pid" 2>/dev/null && found=1
         done
         [ -n "$found" ] || return 0
@@ -333,10 +496,9 @@ kill_namespace() {
 }
 
 others_alive() {
-    local p
-    for p in /proc/[0-9]*; do
-        [ "${p#/proc/}" = "$$" ] && continue
-        [ "$(readlink "$p/ns/mnt" 2>/dev/null)" = "$MY_NS" ] && return 0
+    local pid
+    for pid in $(pids_in_ns "$MY_NS"); do
+        [ -d "/proc/$pid" ] && return 0
     done
     return 1
 }
@@ -370,7 +532,7 @@ cleanup() {
     trap - EXIT
     kill_namespace
     unmount_all
-    set_state stopped
+    set_state "stopped $$ $MY_START"
     log "stopped"
 }
 
@@ -422,7 +584,7 @@ launch_guest() {
     "$BB" chroot "$ROOT" "$@" 0<&3 3<&- &
     GUEST_PID=$!
     exec 3<&-
-    set_state "ready $$ $MY_NS $GUEST_PID"
+    set_state "ready $$ $MY_START $MY_NS $GUEST_PID $(start_time "$GUEST_PID")"
     : >"$DIR/started" && own "$DIR/started"
     log "started $GUEST_PID in $MY_NS ($MODE)"
 }
@@ -437,9 +599,10 @@ start)
     if [ -z "$APP_PID" ] || [ ! -d "/proc/$APP_PID" ]; then
         fail namespace "the terminal process $APP_PID is gone"
     fi
-    stop_previous
-    set_state "starting $$"
+    # App 已經清掉 state（改名成 state.old），新的 instance 直接接手
+    write_state "starting $$ $MY_START"
     log "start: mode=$MODE root=$ROOT"
+    stop_leftovers 200
     if [ -n "$APP_LEVEL" ] && [ -n "$RUNCON" ] && [ -x "$RUNCON" ]; then
         current=$(tr -d '\0' </proc/self/attr/current 2>/dev/null)
         target="$(printf '%s' "$current" | cut -d: -f1-3):$APP_LEVEL"
@@ -484,7 +647,7 @@ inner)
     ROOT=$(readlink -f "$ROOT")
     DIR=$(readlink -f "$DIR")
     check_root_dir || fail mount "the rootfs is missing: $ROOT"
-    set_state "mounting $$ $MY_NS"
+    set_state "mounting $$ $MY_START $MY_NS"
     do_mounts
 
     exec 3<&0
@@ -516,10 +679,37 @@ fix-owner)
     fi
     rm -f "$DIR/owner-fix"
     log "fix-owner: done"
+    exit 0
+    ;;
+
+stop)
+    # App 結束容器時以 root 執行：先停 state 記錄的 supervisor（核對啟動時間和命令列），
+    # 再清掉其他 supervisor 和 chroot 裡殘留的程序。等它們都結束才回傳，App 才會重建環境。
+    if [ "$(id -u)" != 0 ]; then
+        warn "stop: not running as root"
+        exit 1
+    fi
+    ROOT=$(readlink -f "$ROOT")
+    if ! check_root_dir; then
+        warn "stop: the rootfs is missing: $ROOT"
+        exit 1
+    fi
+    log "stop: requested${3:+ for supervisor $3}"
+    if [ -n "$3" ]; then
+        if is_alive "$3" "$4" && supervisor_stage "$3" >/dev/null; then
+            stop_supervisor "$3" "$4" 300
+        else
+            log "stop: supervisor $3 is not running"
+        fi
+    fi
+    stop_leftovers 300
+    mark_stopped
+    log "stop: done"
+    exit 0
     ;;
 
 *)
-    echo "usage: sh supervisor.sh DIR start PID | fix-owner" >&2
+    echo "usage: sh supervisor.sh DIR start PID | fix-owner | stop [PID START]" >&2
     exit 2
     ;;
 esac
