@@ -139,6 +139,7 @@ class ContainerMainViewModel(
         TinyMicrophone.stop()
         TinyIpp.stop()
         TinyStorage.stop()
+        ChrootBackend.stop(getApplication(), code)
         val pid = Global.terminalSession?.pid ?: 0
         if (pid > 0) {
             Os.kill(-pid, OsConstants.SIGQUIT)

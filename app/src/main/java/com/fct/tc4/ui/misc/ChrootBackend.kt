@@ -26,7 +26,11 @@ import com.fct.tc4.R
 import com.fct.tc4.ui.misc.ProotCommandTranslator.Mount
 import com.fct.tc4.ui.misc.ProotCommandTranslator.MountKind
 import com.fct.tc4.ui.misc.ProotCommandTranslator.shellQuote
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 
 /**
@@ -40,6 +44,13 @@ object ChrootBackend {
     private const val TAG = "ChrootBackend"
     private const val START_TIMEOUT_MS = 45_000L
     private const val FALLBACK_TIMEOUT_MS = 10_000L
+    private const val STOP_TIMEOUT_MS = 15_000L
+
+    private val PID = Regex("\\d+")
+    private val NAMESPACE = Regex("mnt:\\[\\d+]")
+
+    /** 停止要在離開容器頁之後繼續進行，不能跟著 ViewModel 取消 */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** 這次啟動要用的後端；[notice] 是要提示使用者的訊息 */
     data class Decision(val useChroot: Boolean, val notice: String? = null)
@@ -223,6 +234,45 @@ object ChrootBackend {
         }
     }
 
+    /**
+     * 停止 chroot：以 root 對 supervisor 送 SIGTERM，它會結束 namespace 裡的程序並卸載。
+     * root 已經失效時改對 guest 送 SIGHUP 再 SIGKILL（同一個 uid），guest 結束後 supervisor 一樣會清理。
+     * 在背景執行，不阻塞呼叫端。
+     */
+    fun stop(context: Context, code: String) {
+        val dir = stateDir(context, code)
+        scope.launch {
+            val state = readState(dir)
+            if (state.firstOrNull() !in setOf("mounting", "ready")) return@launch
+            val pid = state.getOrNull(1)
+            val ns = state.getOrNull(2)
+            // state 檔在 App 的目錄裡，guest 也寫得到，送進 root shell 前先檢查格式
+            if (pid == null || ns == null || !PID.matches(pid) || !NAMESPACE.matches(ns)) {
+                Log.w(TAG, "Unexpected state: ${state.joinToString(" ")}")
+                return@launch
+            }
+            Log.i(TAG, "Stopping supervisor $pid")
+            val command = "if [ \"\$(readlink /proc/$pid/ns/mnt)\" = '$ns' ]; then kill -TERM $pid; fi; exit 0"
+            if (RootShell.run(command, 20_000)?.isSuccess != true) {
+                Log.w(TAG, "Cannot stop the supervisor as root, signalling the guest instead")
+                state.getOrNull(3)?.takeIf { PID.matches(it) }?.toInt()?.let { guest ->
+                    if (parentOf(guest) == pid.toInt()) {
+                        runCatching { Os.kill(guest, OsConstants.SIGHUP) }
+                        delay(1_000)
+                        runCatching { Os.kill(guest, OsConstants.SIGKILL) }
+                    } else {
+                        Log.w(TAG, "Guest $guest is not a child of $pid, leaving it alone")
+                    }
+                }
+            }
+            val deadline = System.currentTimeMillis() + STOP_TIMEOUT_MS
+            while (System.currentTimeMillis() < deadline && readState(dir).firstOrNull() != "stopped") {
+                delay(200)
+            }
+            Log.i(TAG, "State after stopping: ${readState(dir).joinToString(" ")}")
+        }
+    }
+
     private suspend fun waitForState(context: Context, dir: File, timeoutMs: Long): StartResult? {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
@@ -296,10 +346,13 @@ object ChrootBackend {
 
     private fun childrenOf(pid: Int): List<Int> =
         File("/proc").listFiles().orEmpty().filter { f -> f.name.all { it.isDigit() } }.mapNotNull { proc ->
-            val stat = runCatching { File(proc, "stat").readText() }.getOrNull() ?: return@mapNotNull null
-            val ppid = stat.substringAfterLast(')').trim().split(' ').getOrNull(1)?.toIntOrNull()
-            proc.name.toInt().takeIf { ppid == pid }
+            proc.name.toInt().takeIf { parentOf(it) == pid }
         }
+
+    /** 讀不到（程序不存在或沒有權限）時傳回 null */
+    private fun parentOf(pid: Int): Int? = runCatching {
+        File("/proc/$pid/stat").readText().substringAfterLast(')').trim().split(' ').getOrNull(1)?.toIntOrNull()
+    }.getOrNull()
 
     private const val SUDO_SHIM = """#!/bin/sh
 echo "sudo is not available with the chroot backend." >&2
