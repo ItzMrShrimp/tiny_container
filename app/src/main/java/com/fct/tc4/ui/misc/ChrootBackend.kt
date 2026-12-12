@@ -26,11 +26,14 @@ import com.fct.tc4.R
 import com.fct.tc4.ui.misc.ProotCommandTranslator.Mount
 import com.fct.tc4.ui.misc.ProotCommandTranslator.MountKind
 import com.fct.tc4.ui.misc.ProotCommandTranslator.shellQuote
+import com.offsec.nhterm.backend.TerminalSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -47,11 +50,16 @@ object ChrootBackend {
     private const val STOP_TIMEOUT_MS = 15_000L
     /** supervisor.sh stop 最多等 supervisor 30 秒、其他 supervisor 各 30 秒，再加上清殘留 */
     private const val ROOT_STOP_TIMEOUT_MS = 120_000L
+    private const val SESSION_EXIT_TIMEOUT_MS = 3_000L
     /** log 保留幾代（log.1 是上一次） */
     private const val LOG_GENERATIONS = 3
 
     /** 停止要在離開容器頁之後繼續進行，不能跟著 ViewModel 取消 */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** 正在停止的 chroot 容器；下一次進入容器前要等它做完 */
+    @Volatile
+    private var pendingStop: Job? = null
 
     /** 這次啟動要用的後端；[maintenance] 是 root 維護模式；[notice] 是要提示使用者的訊息 */
     data class Decision(val useChroot: Boolean, val maintenance: Boolean = false, val notice: String? = null)
@@ -303,18 +311,37 @@ object ChrootBackend {
         }
     }
 
+    /** 上一次的 chroot 容器還在停止中 */
+    fun isStopping() = pendingStop?.isActive == true
+
+    /** 等上一次的 chroot 容器停好；進入容器、重建終端機和清 tmp 之前都要先等 */
+    suspend fun awaitPendingStop() {
+        pendingStop?.join()
+    }
+
     /**
-     * 停止 chroot：state 在這裡同步讀取，背景以 root 執行 `supervisor.sh stop <pid> <啟動時間>`，
-     * 它核對過才送 SIGTERM，等 supervisor 清理完，再清掉其他 supervisor 和 chroot 裡殘留的程序。
+     * 停止 chroot 容器，做完後在主執行緒執行 [afterStop]（重建環境、執行結束後的指令）。
+     *
+     * state 在這裡同步讀取：之後重建環境、下一次啟動都會改掉它。背景以 root 執行
+     * `supervisor.sh stop <pid> <啟動時間>`，它核對過才送 SIGTERM，等 supervisor 清理完，
+     * 再清掉其他 supervisor 和 chroot 裡殘留的程序，全部結束才回傳。
+     * 接著結束舊的終端機：互動式 shell 會忽略 SIGQUIT，su 又在另一個 process group，
+     * 所以要直接結束它，並等它的 session 真的結束（onSessionFinished 跑完）。
+     *
      * root 已經失效時，改對 guest 送 SIGHUP 再 SIGKILL（同一個 uid，核對過 parent 和啟動時間）。
      */
-    fun stop(context: Context, code: String) {
+    fun stop(context: Context, code: String, oldSession: TerminalSession?, afterStop: () -> Unit) {
         val app = context.applicationContext
         val dir = stateDir(app, code)
         val state = readState(dir)
         Log.i(TAG, "Stopping chroot, state: ${state ?: "none"}")
-        scope.launch {
+        val previous = pendingStop
+        pendingStop = scope.launch {
+            previous?.join()
             runCatching { stopSupervisor(app, dir, state) }.onFailure { Log.w(TAG, "Cannot stop chroot", it) }
+            finishSession(oldSession)
+            withContext(Dispatchers.Main) { afterStop() }
+            Log.i(TAG, "chroot stopped")
         }
     }
 
@@ -347,6 +374,17 @@ object ChrootBackend {
             delay(200)
         }
         Log.w(TAG, "Supervisor ${target.pid} did not report stopped, state: ${readState(dir) ?: "none"}")
+    }
+
+    /** 結束舊的終端機，並等它的 session 結束（isRunning 在 onSessionFinished 之前變成 false） */
+    private suspend fun finishSession(session: TerminalSession?) {
+        if (session == null || !session.isRunning) return
+        Log.i(TAG, "Finishing the old terminal ${session.pid}")
+        session.finishIfRunning()
+        val deadline = System.currentTimeMillis() + SESSION_EXIT_TIMEOUT_MS
+        while (session.isRunning && System.currentTimeMillis() < deadline) delay(50)
+        // isRunning 是在主執行緒處理結束訊息時改的，onSessionFinished 緊接著在同一個訊息裡執行，
+        // 所以之後切回主執行緒執行的 afterStop 一定在它之後
     }
 
     private suspend fun waitForState(context: Context, dir: File, timeoutMs: Long): StartResult? {

@@ -96,6 +96,7 @@
     <string name="tc4_backend_proot">proot（所有裝置）</string>
     <string name="tc4_backend_chroot">chroot（需要 root）</string>
     <string name="tc4_backend_auto">自動</string>
+    <string name="tc4_chroot_waiting_stop">正在等上一次的 chroot 容器停止……</string>
     <string name="tc4_settings_root_check_title">檢查 root（su）</string>
     <string name="tc4_settings_root_check_desc">直接執行 su -c id 並顯示結果，不會啟動容器。</string>
     <string name="tc4_root_check_running">正在執行 su -c id……</string>

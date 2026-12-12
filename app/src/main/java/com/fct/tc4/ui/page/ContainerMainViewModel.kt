@@ -77,6 +77,10 @@ class ContainerMainViewModel(
     /** 是否启动过 X server（避免未启动时就发送 ACTION_STOP 导致创建 :xserver 进程） */
     private var xserverStarted = false
 
+    /** 這次啟動用了 chroot 後端（開機腳本是 supervisor），離開時要等它停好 */
+    @Volatile
+    private var chrootLaunched = false
+
     private lateinit var config: Map<String, Any>
 
     private val _configState = MutableStateFlow<Map<String, Any>?>(null)
@@ -104,6 +108,11 @@ class ContainerMainViewModel(
             }
             config = loaded
             _configState.value = config
+            // 上一次的 chroot 容器還在停止時先等它做完，不能先清掉它還在用的 tmp，也不能讓兩組同時執行
+            if (ChrootBackend.isStopping()) {
+                Toast.makeText(getApplication(), R.string.tc4_chroot_waiting_stop, Toast.LENGTH_SHORT).show()
+            }
+            ChrootBackend.awaitPendingStop()
             setupEnvironment()
             withContext(Dispatchers.IO) {
                 launchContainer()
@@ -139,7 +148,10 @@ class ContainerMainViewModel(
         TinyMicrophone.stop()
         TinyIpp.stop()
         TinyStorage.stop()
-        ChrootBackend.stop(getApplication(), code)
+        if (chrootLaunched) {
+            exitChrootContainer()
+            return
+        }
         val pid = Global.terminalSession?.pid ?: 0
         if (pid > 0) {
             Os.kill(-pid, OsConstants.SIGQUIT)
@@ -150,6 +162,33 @@ class ContainerMainViewModel(
         val merged = collectEnabledOptions()
         for (cmd in merged.postEndHostCommands) {
             Global.sendCommand(cmd)
+        }
+    }
+
+    /**
+     * chroot 的容器：開機腳本是 source 進終端機的，su 在另一個 process group，
+     * 互動式 shell 又會忽略 SIGQUIT，所以照 proot 的做法停不掉。
+     * 先記下舊的終端機並換一個新的，等 supervisor 和舊的終端機都結束之後，才清掉 tmp 等目錄、
+     * 執行結束後的指令。下一次進入容器會先等這些做完（[ChrootBackend.awaitPendingStop]）。
+     */
+    private fun exitChrootContainer() {
+        val app = getApplication<Application>()
+        val oldSession = Global.terminalSession
+        // 開機腳本改用 proot 時，終端機已經是 proot，照原本的做法結束它
+        oldSession?.pid?.takeIf { it > 0 }?.let { pid -> runCatching { Os.kill(-pid, OsConstants.SIGQUIT) } }
+        val newSession = Global.newSession()
+        val postEndCommands = collectEnabledOptions().postEndHostCommands
+        ChrootBackend.stop(app, code, oldSession) {
+            // 等待期間別的流程（例如安裝或備份容器）換掉了終端機時，環境交給它處理
+            if (Global.terminalSession !== newSession) {
+                Log.i(TAG, "The terminal was replaced while stopping chroot, skipping the cleanup")
+                return@stop
+            }
+            Global.setupEnvironment()
+            Global.sendCommand("rm ${app.filesDir}/boot_${code}.sh")
+            for (cmd in postEndCommands) {
+                Global.sendCommand(cmd)
+            }
         }
     }
 
@@ -236,6 +275,7 @@ class ContainerMainViewModel(
         } else null
         if (chroot is ChrootBackend.Preparation.Ready) {
             bootScript.writeText(chroot.bootScript)
+            chrootLaunched = true
         } else {
             if (chroot is ChrootBackend.Preparation.Failed) showNotice(chroot.notice)
             bootScript.writeText("exec $resolvedBootCmd")
