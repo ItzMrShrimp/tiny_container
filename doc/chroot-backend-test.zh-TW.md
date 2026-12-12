@@ -6,7 +6,9 @@
 
 1. **先備份容器資料。** 自己編譯的 debug 版和正式版簽章不同，不能直接覆蓋安裝；移除正式版會連同容器一起刪掉。有第二台裝置的話，用那台測最安全。
 2. 安裝 `app/build/outputs/apk/debug/app-debug.apk`，裝好容器並確認用 proot 可以正常進入桌面。
-3. 設定頁的「容器後端」預設是 proot。測試時改成「chroot（需要 root）」，第一次啟動容器時 root 管理工具會要求授權。
+3. 設定頁在進入容器後的「設定」分頁。「容器後端」預設是 proot，測試時改成「chroot（需要 root）」。
+   - Magisk：第一次執行 su 時會跳出授權視窗。
+   - KernelSU：不會跳出視窗，要先在 KernelSU 管理器的「超級使用者」裡開啟小小容器。KernelSU 的 su 是核心攔截 execve，磁碟上沒有 su 檔案，這是正常的。
 4. 接電腦看記錄：
 
 ```bash
@@ -25,14 +27,18 @@ adb shell su -c "cat /proc/[0-9]*/mounts 2>/dev/null | grep -cE ' /data/(data|us
 
 ## 1. 選擇後端
 
+先用設定頁的「檢查 root（su）」單獨確認 su，不必啟動容器。它會直接執行 `su -c id`，顯示結束碼、stdout、stderr、錯誤訊息和耗時，同樣的內容也會寫進 logcat。
+
 | 步驟 | 預期結果 | 結果 |
 |---|---|---|
+| 已授權時點「檢查 root（su）」 | 「可以使用 root」，stdout 有 `uid=0` | ☐ |
+| 未授權（或在管理器關掉）時點「檢查 root（su）」 | 「無法使用 root」，並顯示結束碼或錯誤訊息，不會卡住超過約 5 秒 | ☐ |
 | 設定是 proot，啟動容器 | 不會跳出 su 授權，行為和原版相同 | ☐ |
 | 改成 chroot，啟動容器並授權 | logcat 有 `Root available: true`、`chroot started`；`state` 檔是 `ready …` | ☐ |
 | 改成「自動」，啟動容器 | 有 root 時用 chroot，和上一項相同 | ☐ |
 | 在 root 管理工具拒絕授權，再用 chroot 啟動 | 出現「chroot 需要 root…改用 proot」，容器用 proot 正常啟動 | ☐ |
 | 同上，但設定是「自動」 | 不提示，直接用 proot | ☐ |
-| su 授權視窗出現後不理它 | 約 20 秒後改用 proot，不會卡住 | ☐ |
+| Magisk 的授權視窗出現後不理它 | 約 5 秒後改用 proot，不會卡住；之後再授權，下次啟動就會用 chroot | ☐ |
 
 ## 2. 容器裡的環境（chroot）
 
