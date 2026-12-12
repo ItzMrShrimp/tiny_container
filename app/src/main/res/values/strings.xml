@@ -131,6 +131,7 @@
     <string name="tc4_chroot_maintenance_no_root">Root maintenance mode needs root, but su is not available. Starting normally.</string>
     <string name="tc4_settings_desktop_root_title">Desktop Root Access (chroot)</string>
     <string name="tc4_settings_desktop_root_desc">Open a root terminal from the container desktop (\"Root Terminal\" in the menu, or /run/tc4/root-terminal). After installing openssh-server in it, sudo and /run/tc4/root-shell also work in any terminal.\nWarning: any program in the container can then get root on this device.\nTakes effect next time the container starts</string>
+    <string name="tc4_chroot_fixing_owner">Giving files created as root back to the app…</string>
     <string name="tc4_chroot_owner_fix_pending">Some container files may still be owned by root. They will be given back to the app the next time root is available.</string>
     <string name="tc4_settings_legacy_proot_title">Use Legacy Proot</string>
     <string name="tc4_settings_legacy_proot_desc">The latest proot brings exciting bwrap and netlink emulation.\nIt improves compatibility, but also slows down loading in some scenarios (e.g. network video playback becomes laggy).\n*This setting is global. For per-container settings, change the proot binary in /.tiny.yaml\'s boot command to proot-classic or proot-latest.\nTakes effect on next container launch</string>

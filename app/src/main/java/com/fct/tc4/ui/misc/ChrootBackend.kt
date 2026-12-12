@@ -22,6 +22,7 @@ import android.os.Process
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import android.widget.Toast
 import com.fct.tc4.R
 import com.fct.tc4.ui.misc.ProotCommandTranslator.Mount
 import com.fct.tc4.ui.misc.ProotCommandTranslator.MountKind
@@ -121,10 +122,7 @@ object ChrootBackend {
      */
     private fun fixOwner(context: Context, code: String): Boolean {
         val dir = stateDir(context, code)
-        val root = runCatching {
-            File(dir, "config.sh").readLines().first { it.startsWith("ROOT=") }
-                .removePrefix("ROOT=").removeSurrounding("'")
-        }.getOrNull()
+        val root = configValue(dir, "ROOT")
         val expected = File(context.dataDir, code).canonicalPath
         if (root == null || File(root).canonicalPath != expected) {
             Log.w(TAG, "Not fixing owners: rootfs $root is not $expected")
@@ -407,6 +405,9 @@ object ChrootBackend {
      * 所以要直接結束它，並等它的 session 真的結束（onSessionFinished 跑完）。
      *
      * root 已經失效時，改對 guest 送 SIGHUP 再 SIGKILL（同一個 uid，核對過 parent 和啟動時間）。
+     *
+     * 桌面 root 權限用過 root 時（root 代理留下 owner-fix），[afterStop] 之後接著把擁有者改回 App，
+     * 換成 proot 或 root 消失都不受影響。下一次進入容器會等它做完。
      */
     fun stop(context: Context, code: String, oldSession: TerminalSession?, afterStop: () -> Unit) {
         val app = context.applicationContext
@@ -420,8 +421,28 @@ object ChrootBackend {
             finishSession(oldSession)
             withContext(Dispatchers.Main) { afterStop() }
             Log.i(TAG, "chroot stopped")
+            if (needsOwnerFixAfterStop(dir)) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(app, R.string.tc4_chroot_fixing_owner, Toast.LENGTH_SHORT).show()
+                }
+                val fixed = runCatching { fixOwner(app, code) }.onFailure { Log.w(TAG, "Cannot fix owners", it) }
+                Log.i(TAG, "Owners after stopping: " + if (fixed.getOrNull() == true) "given back" else "left for the next start")
+            }
         }
     }
+
+    /**
+     * 一般模式用過 root（root 代理留下 owner-fix）。維護模式不算：
+     * 它的開機腳本在 supervisor 結束後用同一個 su 執行 fix-owner。
+     */
+    private fun needsOwnerFixAfterStop(dir: File): Boolean =
+        File(dir, "owner-fix").exists() && configValue(dir, "MODE") == "normal"
+
+    /** config.sh 裡 `名稱='值'` 的值（App 自己寫的，值裡沒有單引號） */
+    private fun configValue(dir: File, name: String): String? = runCatching {
+        File(dir, "config.sh").readLines().first { it.startsWith("$name=") }
+            .removePrefix("$name=").removeSurrounding("'")
+    }.getOrNull()
 
     private suspend fun stopSupervisor(context: Context, dir: File, state: ChrootState?) {
         // 還在啟動中的 supervisor 看到 cancel 就不會啟動 guest
