@@ -239,15 +239,20 @@ object ChrootBackend {
      * `$$` 是終端機 shell 的 pid，supervisor 用它進入 App 的 mount namespace。
      * 改用 proot 時寫 fallback 檔（不寫 state，因為 state 是 root 建立的）。
      * 維護模式在私有 namespace 結束後，用同一個 su 執行 fix-owner 把擁有者改回 App。
+     *
+     * 不在 shell 裡直接寫 `su`：mksh 找指令時會先 stat PATH 裡的每個候選檔案，
+     * KernelSU 的 su 只是核心攔截 execve，磁碟上沒有檔案。改交給 toybox 的 env，
+     * 它用 execvp 逐一直接呼叫 execve（和 ProcessBuilder 一樣用 App 的 PATH），不先找檔案。
      */
     private fun bootScript(dir: File, bootCommand: String, maintenance: Boolean): String {
         val sh = "/system/bin/sh ${shellQuote("$dir/supervisor.sh")} ${shellQuote(dir.path)}"
         val fixOwner = if (maintenance) shellQuote("; $sh fix-owner") else ""
+        val appPath = System.getenv("PATH")?.takeIf { it.isNotBlank() } ?: "/system/bin:/system/xbin"
         // boot_command 可能有多行，不能套 trimIndent
         return listOf(
             "TC4_DIR=${shellQuote(dir.path)}",
             "TC4_CMD=${shellQuote("$sh start ")}\"\$\$\"$fixOwner",
-            "PATH=\"\$PATH:/system/bin:/system/xbin\" su -c \"\$TC4_CMD\"",
+            "PATH=${shellQuote(appPath)} /system/bin/env su -c \"\$TC4_CMD\"",
             "if [ ! -e \"\$TC4_DIR/started\" ]; then",
             "echo fallback > \"\$TC4_DIR/fallback\"",
             "echo \"[chroot] chroot did not start, using proot\" >&2",
