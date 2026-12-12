@@ -22,6 +22,7 @@ import android.content.Intent
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import android.widget.Toast
 import com.termux.x11.CmdEntryPointService
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
@@ -32,6 +33,7 @@ import com.fct.tc4.TinyMicrophone
 import com.fct.tc4.R
 import com.fct.tc4.TinyIpp
 import com.fct.tc4.TinyStorage
+import com.fct.tc4.ui.misc.ChrootBackend
 import com.fct.tc4.ui.misc.ConfigManager
 import com.fct.tc4.ui.misc.Global
 import com.fct.tc4.ui.misc.UpdateChecker
@@ -202,6 +204,8 @@ class ContainerMainViewModel(
 
     @Suppress("UNCHECKED_CAST")
     private suspend fun launchContainer() {
+        val backend = ChrootBackend.choose(getApplication())
+        backend.notice?.let { showNotice(it) }
 
         val merged = collectEnabledOptions()
         // 处理 lstat-cache feature：解析路径，生成 --assured-path= 参数
@@ -226,14 +230,32 @@ class ContainerMainViewModel(
 
         // 写入临时脚本文件，绕过 PTY 单行 4096 字节限制
         val bootScript = File("${getApplication<Application>().filesDir}/boot_${code}.sh")
-        bootScript.writeText("exec $resolvedBootCmd")
+        val chroot = if (backend.useChroot) ChrootBackend.prepare(getApplication(), code, resolvedBootCmd) else null
+        if (chroot is ChrootBackend.Preparation.Ready) {
+            bootScript.writeText(chroot.bootScript)
+        } else {
+            if (chroot is ChrootBackend.Preparation.Failed) showNotice(chroot.notice)
+            bootScript.writeText("exec $resolvedBootCmd")
+        }
         Global.sendCommand("source ${bootScript.absolutePath}")
+        if (chroot is ChrootBackend.Preparation.Ready) {
+            val result = ChrootBackend.awaitStart(getApplication(), chroot)
+            if (result is ChrootBackend.StartResult.FellBack) showNotice(result.notice)
+        }
 
         for (cmd in merged.postStartContainerCommands) {
             Global.sendCommand(cmd)
         }
 
         launchEnabledFeature()
+    }
+
+    /** chroot 後端改用 proot 等情況的提示 */
+    private suspend fun showNotice(message: String) {
+        Log.i(TAG, message)
+        withContext(Dispatchers.Main) {
+            Toast.makeText(getApplication(), message, Toast.LENGTH_LONG).show()
+        }
     }
 
     // ===================== 图形界面处理 =====================

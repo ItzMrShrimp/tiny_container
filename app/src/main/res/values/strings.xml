@@ -106,6 +106,14 @@
     <string name="tc4_backend_proot">proot (every device)</string>
     <string name="tc4_backend_chroot">chroot (needs root)</string>
     <string name="tc4_backend_auto">Automatic</string>
+    <string name="tc4_chroot_no_root">chroot needs root, but su is not available. Using proot.</string>
+    <string name="tc4_chroot_fallback">chroot did not start (%1$s). Using proot. See logcat tag ChrootBackend for details.</string>
+    <string name="tc4_chroot_reason_command">the boot command cannot be converted</string>
+    <string name="tc4_chroot_reason_su">su was denied or failed</string>
+    <string name="tc4_chroot_reason_namespace">cannot create a private mount namespace</string>
+    <string name="tc4_chroot_reason_mount">mounting failed</string>
+    <string name="tc4_chroot_reason_identity">setpriv and chroot are missing in the container</string>
+    <string name="tc4_chroot_reason_timeout">timed out</string>
     <string name="tc4_settings_legacy_proot_title">Use Legacy Proot</string>
     <string name="tc4_settings_legacy_proot_desc">The latest proot brings exciting bwrap and netlink emulation.\nIt improves compatibility, but also slows down loading in some scenarios (e.g. network video playback becomes laggy).\n*This setting is global. For per-container settings, change the proot binary in /.tiny.yaml\'s boot command to proot-classic or proot-latest.\nTakes effect on next container launch</string>
     <string name="tc4_settings_reset_bootstrap_title">Reinstall Bootstrap</string>
