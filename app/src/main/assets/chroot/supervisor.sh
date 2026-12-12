@@ -26,6 +26,13 @@
 #   sh supervisor.sh <狀態目錄> fix-owner
 #   sh supervisor.sh <狀態目錄> stop [<supervisor pid> <啟動時間>]
 #
+# 開啟「桌面 root 權限」時，inner 階段另外啟動 root 代理（agent 階段），處理桌面送來的要求：
+#   agent/request    FIFO，只有 App 的 uid 寫得進去；容器裡是 /run/tc4/request
+#                    一行一個要求：「terminal <編號> DISPLAY=… LANG=… XMODIFIERS=…」或「sshd <編號>」
+#   agent/reply.<編號>  回覆：ok 或 error: …
+#   agent/tc4-root   容器裡的 sudo、/run/tc4/root-terminal、/run/tc4/root-shell（App 放的）
+#   agent/tc4_root   root sshd 的用戶端金鑰（只給桌面的 sudo、root-shell 用）
+#
 # 狀態目錄裡由 App 準備的檔案：
 #   config.sh  ROOT、MODE、APP_UID 等設定
 #   mounts     每行「種類<TAB>來源<TAB>guest 路徑」，依序掛載
@@ -40,7 +47,7 @@
 #              所以一律用「pid + 啟動時間」認程序。每個 supervisor 只改自己的 state（見 set_state）。
 #   reason     失敗原因代號（root、namespace、mount、identity、cancelled）
 #   started    chroot 已經開始執行，開機腳本看不到它就改用 proot
-#   owner-fix  維護模式開始後建立，fix-owner 完成後刪除
+#   owner-fix  維護模式開始或 root 代理以 root 執行東西時建立，fix-owner 完成後刪除
 #   log        詳細記錄，另外也寫進 logcat（tag ChrootBackend）；App 每次啟動前輪替成 log.1～log.3
 #
 # 掛載只做在私有的 mount namespace 裡，所有程序結束後核心會自動收掉；
@@ -59,6 +66,11 @@ fi
 # shellcheck source=/dev/null
 . "$DIR/config.sh"
 
+# 桌面 root 權限（agent 階段）、root sshd 的 port、fix-owner 另外要改回 App 的目錄
+: "${DESKTOP_ROOT:=0}"
+: "${ROOT_SSH_PORT:=2222}"
+: "${FIX_EXTRA=}"
+
 # 以下可以在 config.sh 覆寫，方便在一般 Linux 上測試
 : "${SYS_SH:=/system/bin/sh}"
 : "${RUNCON=/system/bin/runcon}"
@@ -72,6 +84,7 @@ umask 022
 TAB=$(printf '\t')
 PRIVATE=0
 MY_NS=
+AGENT_NS=
 # 比對其他 supervisor 的命令列時用實際路徑（/data/user/0 其實是 /data/data 的連結）
 REAL_DIR=$(readlink -f "$DIR")
 
@@ -212,7 +225,7 @@ pids_in_root() {
     done
 }
 
-# pid 是這個狀態目錄的 supervisor 時，印出它的階段（start、level 或 inner）
+# pid 是這個狀態目錄的 supervisor 時，印出它的階段（start、level、inner 或 agent）
 supervisor_stage() {
     local a1 a2 a3 a4
     {
@@ -230,12 +243,12 @@ EOF
     esac
     [ "$(readlink -f "$a3" 2>/dev/null)" = "$REAL_DIR" ] || return 1
     case "$a4" in
-    start | level | inner) printf '%s\n' "$a4" ;;
+    start | level | inner | agent) printf '%s\n' "$a4" ;;
     *) return 1 ;;
     esac
 }
 
-# 列出這個狀態目錄的其他 supervisor，每行「pid 階段」。
+# 列出這個狀態目錄的其他 supervisor（含 root 代理），每行「pid 階段」。
 # 先挑出執行 $SYS_SH 的程序（通常只有幾個），再逐一核對命令列。
 other_supervisors() {
     local sh line pid stage
@@ -475,13 +488,19 @@ do_mounts() {
 
 # ---------- 停止 ----------
 
-# 結束和自己在同一個私有 namespace 裡的所有程序
+# 自己和 root 代理的私有 namespace 裡的程序
+ns_pids() {
+    pids_in_ns "$MY_NS"
+    [ -z "$AGENT_NS" ] || pids_in_ns "$AGENT_NS"
+}
+
+# 結束和自己在同一個私有 namespace 裡的所有程序（包含 root 代理和它開的程序）
 kill_namespace() {
     local sig pid found i
     [ "$PRIVATE" = 1 ] && [ -n "$MY_NS" ] || return 0
     for sig in TERM KILL; do
         found=
-        for pid in $(pids_in_ns "$MY_NS"); do
+        for pid in $(ns_pids); do
             kill "-$sig" "$pid" 2>/dev/null && found=1
         done
         [ -n "$found" ] || return 0
@@ -497,7 +516,7 @@ kill_namespace() {
 
 others_alive() {
     local pid
-    for pid in $(pids_in_ns "$MY_NS"); do
+    for pid in $(ns_pids); do
         [ -d "/proc/$pid" ] && return 0
     done
     return 1
@@ -589,6 +608,259 @@ launch_guest() {
     log "started $GUEST_PID in $MY_NS ($MODE)"
 }
 
+# ---------- 桌面 root 權限 ----------
+
+# 桌面 root 權限：另外開一個 root 代理（agent 階段），記下它的 namespace，停止時一起結束
+start_agent() {
+    local i=0
+    [ "$MODE" = normal ] && [ "$DESKTOP_ROOT" = 1 ] || return 0
+    if [ ! -p "$DIR/agent/request" ]; then
+        warn "agent: $DIR/agent/request is missing"
+        return 0
+    fi
+    "$BB" unshare -m -- "$SYS_SH" "$DIR/supervisor.sh" "$DIR" agent "$$" </dev/null >/dev/null 2>&1 &
+    AGENT_PID=$!
+    while [ "$i" -lt 50 ]; do
+        AGENT_NS=$(readlink "/proc/$AGENT_PID/ns/mnt" 2>/dev/null)
+        [ -n "$AGENT_NS" ] && [ "$AGENT_NS" != "$MY_NS" ] && break
+        AGENT_NS=
+        sleep 0.1
+        i=$((i + 1))
+    done
+    if [ -n "$AGENT_NS" ]; then
+        log "agent $AGENT_PID in $AGENT_NS"
+    else
+        warn "agent: cannot find the namespace of $AGENT_PID"
+    fi
+}
+
+# 卸掉 App 產生的 passwd、group（只在 root 代理的 namespace 裡），root 看到 rootfs 原本的帳號。
+# sudo 的替身留著：root 執行它時直接執行指令
+unbind_mapped() {
+    local kind src dst real
+    while IFS=$TAB read -r kind src dst <&4; do
+        [ "$kind" = bind_ro ] || continue
+        real=$(readlink -f "$src" 2>/dev/null)
+        case "$real" in
+        "$REAL_DIR/passwd" | "$REAL_DIR/group") ;;
+        *) continue ;;
+        esac
+        if "$BB" umount "$ROOT$dst" 2>/dev/null; then
+            log "agent: unmounted $dst"
+        else
+            warn "agent: cannot unmount $dst"
+        fi
+    done 4<"$DIR/mounts"
+}
+
+mark_owner_fix() {
+    [ -e "$DIR/owner-fix" ] && return 0
+    : >"$DIR/owner-fix" && own "$DIR/owner-fix"
+    log "agent: root is in use, file owners will be given back to the app when the container stops"
+}
+
+reply() {
+    printf '%s\n' "$2" >"$AGENT/reply.$1.tmp" && own "$AGENT/reply.$1.tmp" &&
+        mv -f "$AGENT/reply.$1.tmp" "$AGENT/reply.$1"
+}
+
+# 在 chroot 裡以 root 執行的終端機：xfce4-terminal、x-terminal-emulator 或 xterm，
+# 有 dbus-run-session 時給它一條自己的 session bus（root 連不上 tiny 的）
+# shellcheck disable=SC2016
+ROOT_TERMINAL='cd /root 2>/dev/null || cd /
+for t in xfce4-terminal x-terminal-emulator xterm; do
+    command -v "$t" >/dev/null 2>&1 && break
+    t=
+done
+if [ -z "$t" ]; then
+    echo "no terminal emulator (xfce4-terminal, x-terminal-emulator or xterm) in the container" >&2
+    exit 127
+fi
+if command -v dbus-run-session >/dev/null 2>&1; then
+    exec dbus-run-session -- "$t"
+fi
+if [ "$t" = xfce4-terminal ]; then
+    exec "$t" --disable-server
+fi
+exec "$t"'
+
+# 以 root 在 chroot 裡開一個終端機視窗，顯示在桌面上。DISPLAY、LANG、XMODIFIERS 由桌面帶過來，檢查格式才用
+open_terminal() {
+    local kv value display='' lang=C.UTF-8 xmod='' t found=''
+    for kv; do
+        value=${kv#*=}
+        case "$kv" in
+        DISPLAY=*)
+            case "$value" in
+            :[0-9]*) case "$value" in *[!0-9:.]*) ;; *) display=$value ;; esac ;;
+            esac
+            ;;
+        LANG=*)
+            case "$value" in '' | *[!A-Za-z0-9_.@-]*) ;; *) lang=$value ;; esac
+            ;;
+        XMODIFIERS=*)
+            case "${value#@im=}" in '' | *[!A-Za-z0-9_-]*) ;; *) [ "${value%%=*}" = @im ] && xmod=$value ;; esac
+            ;;
+        esac
+    done
+    if [ -z "$display" ]; then
+        MSG="error: DISPLAY is not set"
+        return 0
+    fi
+    for t in xfce4-terminal x-terminal-emulator xterm; do
+        if [ -e "$ROOT/usr/bin/$t" ] || [ -L "$ROOT/usr/bin/$t" ]; then
+            found=1
+        fi
+    done
+    if [ -z "$found" ]; then
+        MSG="error: no terminal emulator (xfce4-terminal, x-terminal-emulator or xterm) in the container"
+        return 0
+    fi
+    mark_owner_fix
+    set -- "DISPLAY=$display" "LANG=$lang"
+    # 中文輸入法經由 XIM 連到 tiny 的 fcitx5（D-Bus 是 tiny 的，root 連不上）
+    [ -z "$xmod" ] || set -- "$@" "XMODIFIERS=$xmod" GTK_IM_MODULE=xim QT_IM_MODULE=xim
+    [ ! -f "$ROOT$GUEST_HOME/.Xauthority" ] || set -- "$@" "XAUTHORITY=$GUEST_HOME/.Xauthority"
+    "$BB" chroot "$ROOT" /usr/bin/env -i \
+        PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        HOME=/root USER=root LOGNAME=root SHELL=/bin/bash TERM=xterm-256color NO_AT_BRIDGE=1 "$@" \
+        /bin/sh -c "$ROOT_TERMINAL" </dev/null >>"$DIR/agent.log" 2>&1 &
+    t=$!
+    own "$DIR/agent.log"
+    log "agent: root terminal $t on $display"
+    # 連不上 X 之類的錯誤通常一秒內就結束，這時回報 log 的最後一行
+    sleep 1
+    if [ -d "/proc/$t" ]; then
+        MSG=ok
+    else
+        MSG="error: the terminal exited: $(tail -n 1 "$DIR/agent.log" 2>/dev/null)"
+        warn "agent: root terminal $t exited"
+    fi
+}
+
+write_sshd_config() {
+    cat >"$AGENT/sshd_config" <<EOF
+# 小小容器 chroot 後端的 root sshd，由 supervisor.sh 產生，每次啟動都會覆寫
+Port $ROOT_SSH_PORT
+ListenAddress 127.0.0.1
+PermitRootLogin prohibit-password
+AllowUsers root
+PubkeyAuthentication yes
+AuthorizedKeysFile /run/tc4/authorized_keys
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+StrictModes no
+PrintMotd no
+PrintLastLog no
+X11Forwarding no
+AcceptEnv LANG LC_*
+PidFile /run/tc4/sshd.pid
+Subsystem sftp internal-sftp
+EOF
+    own "$AGENT/sshd_config"
+}
+
+ssh_listening() {
+    grep -qF " 0100007F:$(printf '%04X' "$ROOT_SSH_PORT") 00000000:0000 0A " /proc/net/tcp 2>/dev/null
+}
+
+sshd_alive() {
+    local pid start
+    [ -f "$DIR/sshd.pid" ] && read -r pid start <"$DIR/sshd.pid" && is_alive "$pid" "$start"
+}
+
+# 啟動 root 的 sshd（只聽 127.0.0.1、只收金鑰），桌面的 sudo 和 root-shell 經由它以 root 執行。
+# 第一次有人要用時才啟動；金鑰放在 agent/，主機金鑰寫進 agent/known_hosts 讓用戶端核對
+ensure_sshd() {
+    local pid i key type data root_pw
+    case "$ROOT_SSH_PORT" in
+    '' | *[!0-9]*)
+        MSG="error: bad ROOT_SSH_PORT"
+        return 0
+        ;;
+    esac
+    if [ ! -x "$ROOT/usr/sbin/sshd" ] || [ ! -x "$ROOT/usr/bin/ssh-keygen" ]; then
+        MSG="error: openssh-server is not installed"
+        return 0
+    fi
+    if sshd_alive && [ -s "$AGENT/known_hosts" ]; then
+        MSG=ok
+        return 0
+    fi
+    # UsePAM no 時 sshd 不讓鎖住的帳號（密碼欄以 ! 開頭）登入
+    root_pw=$(sed -n 's/^root:\([^:]*\):.*/\1/p' "$ROOT/etc/shadow" 2>/dev/null)
+    case "$root_pw" in
+    '!'*)
+        MSG="error: the root account is locked; run usermod -p '*' root in a root terminal"
+        return 0
+        ;;
+    esac
+    mark_owner_fix
+    rm -f "$AGENT/known_hosts" "$AGENT/ssh-port"
+    "$BB" chroot "$ROOT" /usr/bin/ssh-keygen -A </dev/null >>"$DIR/sshd.log" 2>&1
+    if [ ! -s "$AGENT/tc4_root" ] || [ ! -s "$AGENT/tc4_root.pub" ]; then
+        rm -f "$AGENT/tc4_root" "$AGENT/tc4_root.pub"
+        "$BB" chroot "$ROOT" /usr/bin/ssh-keygen -q -t ed25519 -N '' -C tc4-root -f /run/tc4/tc4_root \
+            </dev/null >>"$DIR/sshd.log" 2>&1
+        own "$AGENT/tc4_root" "$AGENT/tc4_root.pub"
+    fi
+    {
+        cat "$AGENT/tc4_root.pub"
+        cat "$ROOT$GUEST_HOME"/.ssh/id_*.pub 2>/dev/null
+    } >"$AGENT/authorized_keys"
+    own "$AGENT/authorized_keys"
+    write_sshd_config
+    mkdir -p "$ROOT/run/sshd" && chown 0:0 "$ROOT/run/sshd" && chmod 755 "$ROOT/run/sshd"
+    "$BB" chroot "$ROOT" /usr/sbin/sshd -D -e -f /run/tc4/sshd_config </dev/null >>"$DIR/sshd.log" 2>&1 &
+    pid=$!
+    printf '%s %s\n' "$pid" "$(start_time "$pid")" >"$DIR/sshd.pid"
+    own "$DIR/sshd.log" "$DIR/sshd.pid"
+    # 綁不到 port 之類的錯誤 sshd 會馬上結束；/proc/net/tcp 讀不到時，活著就當作成功
+    i=0
+    while [ "$i" -lt 30 ] && ! ssh_listening && [ -d "/proc/$pid" ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    if ! sshd_alive; then
+        MSG="error: sshd exited: $(tail -n 1 "$DIR/sshd.log" 2>/dev/null)"
+        warn "agent: sshd exited"
+        return 0
+    fi
+    for key in "$ROOT"/etc/ssh/ssh_host_*_key.pub; do
+        [ -f "$key" ] && read -r type data _ <"$key" && printf 'tc4-root %s %s\n' "$type" "$data"
+    done >"$AGENT/known_hosts.tmp"
+    own "$AGENT/known_hosts.tmp" && mv -f "$AGENT/known_hosts.tmp" "$AGENT/known_hosts"
+    printf '%s\n' "$ROOT_SSH_PORT" >"$AGENT/ssh-port" && own "$AGENT/ssh-port"
+    log "agent: sshd $pid listening on 127.0.0.1:$ROOT_SSH_PORT"
+    MSG=ok
+}
+
+# 一行要求：「<種類> <編號> [參數…]」
+handle_request() {
+    local word nonce
+    set -f
+    # shellcheck disable=SC2086  # 刻意依空白切開
+    set -- $1
+    set +f
+    word=$1
+    nonce=$2
+    case "$nonce" in
+    '' | *[!0-9]*)
+        warn "agent: ignoring a malformed request"
+        return 0
+        ;;
+    esac
+    shift 2
+    MSG=
+    case "$word" in
+    terminal) open_terminal "$@" ;;
+    sshd) ensure_sshd ;;
+    *) MSG="error: unknown request $word" ;;
+    esac
+    reply "$nonce" "$MSG"
+}
+
 # ---------- 各階段 ----------
 
 case "$STAGE" in
@@ -652,6 +924,7 @@ inner)
 
     exec 3<&0
     launch_guest
+    start_agent
     wait "$GUEST_PID"
     rc=$?
     log "guest exited with $rc"
@@ -677,8 +950,49 @@ fix-owner)
         "$CHCON" -hR "$FILE_CTX" "$ROOT" || fail mount "cannot change SELinux labels"
         rm -f "$DIR/label-fix"
     fi
+    # 容器裡的 /tmp、/run 和公共資料夾來自 App 的資料目錄（FIX_EXTRA，以 : 分隔），root 在裡面建立的檔案也改回 App
+    data_dir=$(readlink -f "$DIR/../../..")
+    old_ifs=$IFS
+    IFS=:
+    set -f
+    for extra in $FIX_EXTRA; do
+        IFS=$old_ifs
+        real=$(readlink -f "$extra" 2>/dev/null) || continue
+        case "$real/" in
+        "$data_dir"/?*) ;;
+        *)
+            warn "fix-owner: $extra is outside $data_dir, skipped"
+            continue
+            ;;
+        esac
+        log "fix-owner: $real -> $APP_UID:$APP_GID"
+        find "$real" -xdev \( ! -user "$APP_UID" -o ! -group "$APP_GID" \) \
+            -exec chown -h "$APP_UID:$APP_GID" {} + 2>/dev/null
+    done
+    IFS=$old_ifs
+    set +f
     rm -f "$DIR/owner-fix"
     log "fix-owner: done"
+    exit 0
+    ;;
+
+agent)
+    # 第四階段（桌面 root 權限）：在 instance 的 namespace 底下再開一個私有的，卸掉 passwd、group、sudo 的替身，
+    # 讓 root 看到 rootfs 原本的帳號（apt 新增系統使用者時要改得到 /etc/passwd）；桌面看到的仍是對應過的檔案。
+    # 接著處理桌面送來的要求，直到 supervisor 結束。
+    PARENT=$3
+    ROOT=$(readlink -f "$ROOT")
+    AGENT=$DIR/agent
+    # 不設 trap：停止時的 SIGTERM 要能直接結束卡在打開 FIFO 的 shell
+    unbind_mapped
+    rm -f "$AGENT/known_hosts" "$AGENT/ssh-port" "$AGENT"/reply.*
+    log "agent: ready"
+    while [ -p "$AGENT/request" ] && kill -0 "$PARENT" 2>/dev/null; do
+        while IFS= read -r line; do
+            handle_request "$line"
+        done <"$AGENT/request"
+    done
+    log "agent: exiting"
     exit 0
     ;;
 
@@ -709,7 +1023,7 @@ stop)
     ;;
 
 *)
-    echo "usage: sh supervisor.sh DIR start PID | fix-owner | stop [PID START]" >&2
+    echo "usage: sh supervisor.sh DIR start PID | fix-owner | stop [PID START] | agent PID" >&2
     exit 2
     ;;
 esac
