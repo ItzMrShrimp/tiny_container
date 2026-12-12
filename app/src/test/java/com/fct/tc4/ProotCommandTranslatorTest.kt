@@ -228,4 +228,31 @@ class ProotCommandTranslatorTest {
     fun quotesForShell() {
         assertEquals("'it'\\''s'", ProotCommandTranslator.shellQuote("it's"))
     }
+
+    @Test
+    fun dropsProotOnlyEnvironmentForChroot() {
+        val plan = ProotCommandTranslator.translate(template, vars)
+        val (command, removed) = ProotCommandTranslator.withoutEnv(plan.guestCommand, setOf("MOZ_FAKE_NO_SANDBOX"))
+        assertEquals(listOf("MOZ_FAKE_NO_SANDBOX=1"), removed)
+        assertEquals(plan.guestCommand - "MOZ_FAKE_NO_SANDBOX=1", command)
+        assertTrue("QTWEBENGINE_DISABLE_SANDBOX=1" in command)
+        assertEquals(listOf("/bin/bash", "-l"), command.takeLast(2))
+    }
+
+    @Test
+    fun leavesTheProgramArgumentsAlone() {
+        val names = setOf("A")
+        // 程式本身的參數長得像 名稱=值 也不動
+        assertEquals(
+            listOf("env", "-u", "A", "B=2", "prog", "A=1") to listOf("A=1"),
+            ProotCommandTranslator.withoutEnv(listOf("env", "-u", "A", "A=1", "B=2", "prog", "A=1"), names)
+        )
+        assertEquals(
+            listOf("/usr/bin/env", "-i", "--", "A=1") to emptyList<String>(),
+            ProotCommandTranslator.withoutEnv(listOf("/usr/bin/env", "-i", "--", "A=1"), names)
+        )
+        // 開頭不是 env 時原樣傳回
+        val bash = listOf("/bin/bash", "A=1")
+        assertEquals(bash to emptyList<String>(), ProotCommandTranslator.withoutEnv(bash, names))
+    }
 }

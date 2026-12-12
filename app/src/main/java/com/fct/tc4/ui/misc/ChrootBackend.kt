@@ -51,6 +51,13 @@ object ChrootBackend {
     /** supervisor.sh stop 最多等 supervisor 30 秒、其他 supervisor 各 30 秒，再加上清殘留 */
     private const val ROOT_STOP_TIMEOUT_MS = 120_000L
     private const val SESSION_EXIT_TIMEOUT_MS = 3_000L
+    /**
+     * boot_command 為 proot 設、chroot 下不需要的環境變數。proot 用 ptrace 攔截系統呼叫，
+     * Firefox 的沙箱（seccomp、user namespace）和它衝突，所以模板設了 MOZ_FAKE_NO_SANDBOX；chroot 沒有這個問題。
+     * QTWEBENGINE_DISABLE_SANDBOX、ELECTRON_DISABLE_SANDBOX 不拿掉：Chromium 的沙箱在核心不允許
+     * user namespace 時會直接無法啟動，Firefox 只會退回只用 seccomp。
+     */
+    private val CHROOT_UNSET_ENV = setOf("MOZ_FAKE_NO_SANDBOX")
     /** log 保留幾代（log.1 是上一次） */
     private const val LOG_GENERATIONS = 3
 
@@ -216,7 +223,10 @@ object ChrootBackend {
         File(dir, "mounts").writeText(mounts.joinToString("") {
             "${it.kind.name.lowercase()}\t${it.source}\t${it.target}\n"
         })
-        File(dir, "guest.sh").writeText("set -- ${plan.guestCommand.joinToString(" ") { shellQuote(it) }}\n")
+        // proot 才需要的環境變數（例如讓 Firefox 不用沙箱）在 chroot 下拿掉
+        val (guestCommand, unset) = ProotCommandTranslator.withoutEnv(plan.guestCommand, CHROOT_UNSET_ENV)
+        if (unset.isNotEmpty()) Log.i(TAG, "Not passing to the chroot guest: ${unset.joinToString(" ")}")
+        File(dir, "guest.sh").writeText("set -- ${guestCommand.joinToString(" ") { shellQuote(it) }}\n")
 
         val config = linkedMapOf(
             "ROOT" to plan.rootfs,

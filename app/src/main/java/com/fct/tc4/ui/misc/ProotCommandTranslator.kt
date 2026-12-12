@@ -206,6 +206,30 @@ object ProotCommandTranslator {
 
     // ---------- 身分 ----------
 
+    /**
+     * 從 guest 指令開頭的 `env` 參數拿掉指定名稱的環境變數，傳回新的指令和被拿掉的項目。
+     * 只看 env 和要執行的程式之間的 `名稱=值`，程式本身的參數不動；開頭不是 env 時原樣傳回。
+     * 例如 chroot 沒有 ptrace，Firefox 的沙箱可以運作，就拿掉 boot_command 為 proot 設的 MOZ_FAKE_NO_SANDBOX。
+     */
+    fun withoutEnv(command: List<String>, names: Set<String>): Pair<List<String>, List<String>> {
+        if (command.firstOrNull()?.substringAfterLast('/') != "env") return command to emptyList()
+        val kept = mutableListOf(command[0])
+        val removed = mutableListOf<String>()
+        var i = 1
+        while (i < command.size) {
+            val arg = command[i]
+            when {
+                arg == "--" -> { kept += command.subList(i, command.size); return kept to removed }
+                arg == "-u" || arg == "--unset" -> { kept += command.subList(i, minOf(i + 2, command.size)); i += 2; continue }
+                arg.startsWith("-") -> kept += arg
+                '=' in arg -> if (arg.substringBefore('=') in names) removed += arg else kept += arg
+                else -> { kept += command.subList(i, command.size); return kept to removed }
+            }
+            i++
+        }
+        return kept to removed
+    }
+
     data class GuestUser(val name: String, val home: String)
 
     /**
