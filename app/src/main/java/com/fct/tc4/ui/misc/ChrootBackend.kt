@@ -111,9 +111,7 @@ object ChrootBackend {
             Log.w(TAG, "Not fixing owners: rootfs $root is not $expected")
             return false
         }
-        context.assets.open("chroot/supervisor.sh").use { input ->
-            File(dir, "supervisor.sh").outputStream().use { input.copyTo(it) }
-        }
+        copySupervisor(context, dir)
         Log.i(TAG, "Giving $root back to the app")
         val result = RootShell.run(
             "/system/bin/sh ${shellQuote("$dir/supervisor.sh")} ${shellQuote(dir.path)} fix-owner",
@@ -227,11 +225,22 @@ object ChrootBackend {
         )
         File(dir, "config.sh").writeText(config.entries.joinToString("") { "${it.key}=${shellQuote(it.value)}\n" })
 
-        context.assets.open("chroot/supervisor.sh").use { input ->
-            File(dir, "supervisor.sh").outputStream().use { input.copyTo(it) }
-        }
+        copySupervisor(context, dir)
         Log.i(TAG, "Prepared ${mounts.size} mounts in $dir" + if (maintenance) " for root maintenance" else "")
         return Preparation.Ready(dir, bootScript(dir, bootCommand, maintenance))
+    }
+
+    /**
+     * 從 assets 複製 supervisor.sh。先寫到暫存檔再改名：還在執行的舊 supervisor 開著舊的檔案，
+     * 直接覆寫的話，shell 讀到後面時會讀到新內容的中間，以 root 執行錯誤的指令。
+     * 每次以 root 執行前都重新複製，不沿用狀態目錄裡可能被改過的版本。
+     */
+    private fun copySupervisor(context: Context, dir: File) {
+        val temp = File(dir, "supervisor.sh.tmp")
+        context.assets.open("chroot/supervisor.sh").use { input ->
+            temp.outputStream().use { input.copyTo(it) }
+        }
+        if (!temp.renameTo(File(dir, "supervisor.sh"))) throw IllegalStateException("cannot install supervisor.sh")
     }
 
     /**
