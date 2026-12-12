@@ -15,7 +15,9 @@
 adb logcat -s ChrootBackend
 ```
 
-App 端和 root 端的 supervisor 都用這個 tag。supervisor 另外把詳細記錄寫在 `/data/data/com.fct.tc4/files/chroot/<容器代號>/log`，前三次的記錄是 `log.1`～`log.3`（`log.1` 是上一次）。
+App 端和 root 端的 supervisor 都用這個 tag。supervisor 另外把詳細記錄寫在 `/data/data/com.fct.tc4/files/chroot/<容器代號>/log`，前三次的記錄是 `log.1`～`log.3`（`log.1` 是上一次）。被取代的舊 supervisor 結束時也會寫進目前的 `log`，每行的 `[數字]` 是寫入的 supervisor 的 pid。
+
+`state` 檔的格式是 `狀態 pid 啟動時間 …`，例如 `ready 23498 1611568 mnt:[4026535263] 24287 1611586`：依序是 supervisor 的 pid、它的啟動時間、namespace、guest 的 pid、guest 的啟動時間。namespace 的 inode 和 pid 都會被重複使用，所以多記啟動時間。
 
 要確認有沒有留下掛載，可以數所有程序看到的、在 App 資料夾底下的掛載點。容器執行中應該大於 0，停止後應該是 0：
 
@@ -79,7 +81,33 @@ Android 核心通常沒有 SysV 共享記憶體，proot 的 `--sysvipc` 原本�
 | 在容器的終端機輸入 `exit` | 終端機結束；`state` 是 `stopped`；掛載數是 0 | ☐ | ☐ |
 | 在桌面開著程式時退出 | 程式都被結束（`su -c ps -A` 看不到容器裡的程序），掛載數是 0 | ☐ | ☐ |
 | 退出後馬上重新啟動 | 正常啟動，沒有「已經掛載」之類的錯誤 | ☐ | ☐ |
-| 執行中從最近使用的 App 滑掉或強制停止 App | 掛載數最後回到 0；再次啟動正常（log 可能出現 `stopping the previous supervisor`） | ☐ | ☐ |
+| 執行中從最近使用的 App 滑掉或強制停止 App | 再次啟動正常；log 有 `found another supervisor`、`stopping the previous supervisor`，或 `sending SIGTERM to leftover processes`；之後只剩一組 guest | ☐ | ☐ |
+
+### 重新啟動：不能留下上一次的容器
+
+退出容器時 App 會等 supervisor 和舊的終端機都結束，才清掉 `tmp` 並重建環境；這段期間重新進入容器，會看到「正在等上一次的 chroot 容器停止」，等它做完才開始。supervisor 啟動時也會自己找出這個容器留下的其他 supervisor 和 chroot 裡的程序並結束它們。
+
+每個情境做完、桌面出現之後，檢查下面四項。前三項在容器的終端機執行：
+
+```bash
+# 1. 只剩一組 guest：會看到 App 自己的 namespace 和容器的 namespace，容器的那一行只能有一個
+readlink /proc/*/ns/mnt 2>/dev/null | sort | uniq -c
+# 2. X server 只有一個在 LISTEN（00010000 是 listening socket 的旗標），應該是 1
+grep '@/tmp/.X11-unix/X6' /proc/net/unix | grep -c ' 00010000 '
+# 3. state 記錄的就是正在跑的這一組：guest 的 PPid 是 state 的第 2 欄，namespace 是第 4 欄
+S=/data/data/com.fct.tc4/files/chroot/<容器代號>; cat $S/state
+set -- $(cat $S/state); grep PPid /proc/$5/status; readlink /proc/$5/ns/mnt
+# 4. log 有停止上一次的記錄
+grep -E 'stop: |another supervisor|previous supervisor|leftover|state belongs' $S/log $S/log.1
+```
+
+| 情境 | 預期結果 | AVNC | X11 |
+|---|---|---|---|
+| 一般模式 → 設定開啟 root 維護模式 → 退出、重新進入（維護模式）→ 在 root 終端機輸入 `exit` → 退出 → 重新進入（一般模式） | 桌面正常；四項檢查都通過；`log.1` 或 `log` 有上一次的 `stop: done` | ☐ | ☐ |
+| 同上，但在維護模式的 root 終端機還開著時就按退出 | 同上；擁有者修復照常完成（`owner-fix` 檔最後會消失） | ☐ | ☐ |
+| 退出後立刻進入，桌面出現後立刻退出、再進入（連續兩次） | 可能出現「正在等上一次的 chroot 容器停止」；不會改用 proot；四項檢查都通過 | ☐ | ☐ |
+| 執行中強制停止 App，再進入 | 新的 supervisor 清掉舊的（log 有 `found another supervisor` 或 `leftover`）；四項檢查都通過 | ☐ | ☐ |
+| 從舊版 APK 更新上來時還有舊版的 supervisor 在跑 | 第一次啟動可能多等最多約 20 秒（log 有 `did not stop in 20 seconds, killing it`），之後正常 | ☐ | ☐ |
 
 ## 5. root 失效與重開機
 
@@ -132,5 +160,10 @@ chroot 沒有改到快捷鍵的程式碼，在 chroot 下快速確認 `doc/keybo
 | guest 自己結束、或從外面送 SIGTERM：背景程序被結束，掛載全部卸載，`state` 是 `stopped` | 通過 |
 | 維護模式以 root 執行；fix-owner 在 rootfs 底下還有掛載時拒絕，在 namespace 外把擁有者改回 | 通過 |
 | 開機腳本（dash 和 busybox sh）：chroot 啟動、supervisor 失敗、沒有 su 三種情況 | 通過 |
+| state 的解析和 `/proc/<pid>/stat` 啟動時間（JVM 單元測試 6 項，包含舊格式和被竄改的欄位） | 通過 |
+| A 還在跑時直接啟動 B：B 找到 A 的 supervisor 並停掉；A 清理完時沒有蓋掉 B 的 state（log 有 `state belongs to`） | 通過 |
+| B 的 supervisor 被 SIGKILL、guest 留著時啟動 C：C 清掉 root 目錄是 rootfs 的殘留程序 | 通過 |
+| `stop <pid> <啟動時間>`：停掉 supervisor 和 guest，state 是 `stopped <pid> <啟動時間>`；啟動時間不符時不會針對那個 pid，舊格式的 state 標成 `stopped` | 通過 |
+| 維護模式和 fix-owner（改版後重測） | 通過 |
 
 只有實機能確認的：Android 的 mksh、Magisk 和 KernelSU 的 su（mount namespace 模式、終端機）、`runcon` 切換 SELinux 層級、Android `/dev` 的 overlay、`/proc` 的 hidepid、FUSE 儲存空間、兩個前端的 socket 連線、App 的介面和提示。
