@@ -52,7 +52,7 @@ adb shell su -c "cat /proc/[0-9]*/mounts 2>/dev/null | grep -cE ' /data/(data|us
 | `pwd`、`echo $HOME $PATH $LANG` | 和 proot 下相同（由 `/.tiny.yaml` 的 `env -i` 決定） | ☐ |
 | `ls -l /dev/null /dev/fd /dev/shm` | 都存在；`/dev/shm` 可以寫入 | ☐ |
 | `getent hosts deb.debian.org`、`curl -I https://deb.debian.org` | 可以解析和連線 | ☐ |
-| `sudo ls` | 顯示「chroot 後端不能使用 sudo」的提示，不會卡住 | ☐ |
+| `sudo ls`（沒有開「桌面 root 權限」時） | 顯示「chroot 後端不能使用 sudo」的提示，不會卡住 | ☐ |
 | `echo x >> /etc/passwd` | 失敗（唯讀），rootfs 的 `/etc/passwd` 沒有被改 | ☐ |
 | 在 `~/公共` 和 `/mnt/sdcard` 建立、刪除檔案 | 成功，Android 的檔案管理員看得到 | ☐ |
 | `ps aux` | 只看得到 App uid 的程序，和 proot 下類似 | ☐ |
@@ -68,6 +68,8 @@ adb shell su -c "cat /proc/[0-9]*/mounts 2>/dev/null | grep -cE ' /data/(data|us
 | 麥克風（有啟用時） | 可以錄音（`.tiny.mic`） | ☐ | ☐ |
 | 列印（有啟用時） | 可以送到 Android 列印 | ☐ | ☐ |
 | GPU 加速（有啟用時） | 和 proot 下相同 | ☐ | ☐ |
+| Firefox 開 `about:support`，看「沙箱」一段 | chroot：Seccomp-BPF 打勾，內容程序的沙箱等級大於 0；proot：和原本一樣（沒有沙箱） | ☐ | ☐ |
+| Firefox 開著時在終端機執行 `tr '\0' '\n' < /proc/$(pgrep -o firefox)/environ \| grep MOZ_FAKE` | chroot 下沒有輸出（logcat 有 `Not passing to the chroot guest: MOZ_FAKE_NO_SANDBOX=1`）。有輸出的話，是映像檔在別處也設了它，請記下來 | ☐ | ☐ |
 
 Android 核心通常沒有 SysV 共享記憶體，proot 的 `--sysvipc` 原本會模擬它。chroot 下沒有這個模擬，用 MIT-SHM 的程式可能出錯。遇到黑畫面或閃退時記下是哪個程式，並看 `adb logcat | grep avc` 有沒有 SELinux 拒絕的記錄（特別是 `untrusted_app` 連到 `magisk` 或 `su` 的 `connectto`）。
 
@@ -132,7 +134,37 @@ grep -E 'stop: |another supervisor|previous supervisor|leftover|state belongs' $
 | 維護模式中強制停止 App，再用有 root 的狀態啟動 | logcat 有 `Giving … back to the app`，之後正常啟動 | ☐ |
 | 沒有 root 時預約維護模式並啟動 | 提示「root 維護模式需要 root…改為正常啟動」，用原本的後端啟動 | ☐ |
 
-## 7. 快捷鍵迴歸測試
+## 7. 桌面 root 權限
+
+設定頁的「桌面 root 權限（chroot）」預設關閉，開啟後下次啟動容器生效（只在 chroot 的一般模式）。supervisor 另外在私有的 namespace 裡跑一個 root 代理，桌面透過 `/run/tc4/request`（只有 App 的 uid 寫得進去）請它做事：開 root 終端機視窗，或啟動只聽 `127.0.0.1:2222`、只收 `/run/tc4` 裡金鑰的 root sshd（`sudo` 和 `/run/tc4/root-shell` 經由它執行）。記錄在狀態目錄的 `log`（`agent:` 開頭）、`agent.log`（root 終端機的輸出）和 `sshd.log`。
+
+| 步驟 | 預期結果 | AVNC | X11 |
+|---|---|---|---|
+| 開啟設定後重新啟動容器 | logcat 有 `with desktop root access`；log 有 `agent: ready`；`ls -l /run/tc4` 有 `request`（p 開頭）、`tc4-root`、`root-terminal`、`root-shell`；`echo $XDG_DATA_DIRS` 結尾是 `/run/tc4/share` | ☐ | ☐ |
+| 桌面的 `id` | 和沒開時一樣：App 的 uid、名稱是 tiny、群組含 `aid_inet` | ☐ | ☐ |
+| 選單的「系統」裡有「Root 終端機」，點它（或執行 `/run/tc4/root-terminal`） | 開出一個終端機視窗；`id` 是 `uid=0(root)`；`echo $HOME` 是 `/root`。失敗時會顯示原因（例如容器裡沒有終端機程式） | ☐ | ☐ |
+| 在 root 終端機輸入中文 | 記下能不能用輸入法（走 XIM）；不行的話貼上可以用 | ☐ | ☐ |
+| 在 root 終端機 `apt update && apt install -y sl` | 成功；`getent passwd tiny` 顯示 rootfs 原本的 uid（1000），這是正常的 | ☐ | ☐ |
+| 還沒裝 openssh-server 時，在桌面的終端機執行 `sudo ls` | 提示容器裡沒有 openssh-server，要到 root 終端機執行 `apt install openssh-server` | ☐ | ☐ |
+| 在 root 終端機 `apt install -y openssh-server` | 成功。Debian 可能順便在 22 port 啟動它自己的 sshd：用 `ss -ltnp` 檢查，有 `0.0.0.0:22` 的話執行 `/etc/init.d/ssh stop`（它會對外開放、可以用密碼登入） | ☐ | ☐ |
+| 桌面的終端機執行 `sudo id` | 第一次等幾秒（log 有 `agent: sshd … listening on 127.0.0.1:2222`），印出 `uid=0(root)`；第二次馬上回應，log 沒有再啟動 sshd | ☐ | ☐ |
+| `cd /tmp && sudo pwd`、`sudo sh -c 'exit 3'; echo $?` | 印出 `/tmp`；結束碼是 3 | ☐ | ☐ |
+| `sudo apt install -y cowsay`，中途按 Ctrl+C | 進度條正常顯示；Ctrl+C 能中斷 | ☐ | ☐ |
+| `echo hi \| sudo tee /root/hi`、`sudo cat /root/hi > /tmp/out && od -c /tmp/out` | 寫入成功；`/tmp/out` 沒有 `\r` | ☐ | ☐ |
+| `sudo -i`、`/run/tc4/root-shell` | 開出 root 的 shell，`exit` 回到 tiny | ☐ | ☐ |
+| `sudo -u nobody id` | 提示只支援 root | ☐ | ☐ |
+| `ss -ltn` | 2222 只聽 `127.0.0.1` | ☐ | ☐ |
+| `sudo` 說 root 帳號被鎖住 | 在 root 終端機執行 `usermod -p '*' root` 後重試（只解除鎖定，不設密碼） | ☐ | ☐ |
+| root 終端機和 `sudo` 用過之後退出容器 | 出現「正在把以 root 建立的檔案改回 App」；logcat 有 `Owners after stopping: given back`；`owner-fix` 檔消失；`adb shell su -c "find /data/data/com.fct.tc4/<容器代號> -xdev ! -user <App 的 uid> \| head"` 沒有結果 | ☐ | ☐ |
+| 接著馬上重新進入 | 可能出現「正在等上一次的 chroot 容器停止」，之後正常啟動 | ☐ | ☐ |
+| 改用 proot 啟動，執行 `/usr/games/sl`，寫入 `~` | 正常 | ☐ | ☐ |
+| root 終端機開著時直接退出，或強制停止 App 再進入 | root 終端機和 sshd 都被結束；第 4 節的四項檢查都通過；強制停止的情況下次啟動前會補做擁有者修復 | ☐ | ☐ |
+| 關閉設定後重新啟動 | 選單沒有「Root 終端機」；沒有 `/run/tc4`；`sudo ls` 回到提示（提示裡多了「桌面 root 權限」） | ☐ | ☐ |
+| 2222 被別的程式佔用時執行 `sudo id` | 顯示 `sshd exited: … Address already in use` 之類的原因，不會卡住 | ☐ | ☐ |
+
+注意：開啟後，桌面上任何以 tiny 執行的程式（包含瀏覽器開的網頁所能利用的漏洞）都能經由 `/run/tc4` 取得整台裝置的 root。
+
+## 8. 快捷鍵迴歸測試
 
 chroot 沒有改到快捷鍵的程式碼，在 chroot 下快速確認 `doc/keyboard-capture-test.zh-TW.md` 的重點即可。
 
@@ -151,7 +183,7 @@ chroot 沒有改到快捷鍵的程式碼，在 chroot 下快速確認 `doc/keybo
 
 | 項目 | 結果 |
 |---|---|
-| 轉換規則（JVM 單元測試 15 項，包含 tiny-computer/images 的模板） | 通過 |
+| 轉換規則（JVM 單元測試 19 項，包含 tiny-computer/images 的模板、拿掉 `MOZ_FAKE_NO_SANDBOX`、加上 `XDG_DATA_DIRS`） | 通過 |
 | supervisor：進入 namespace、掛載 `/proc` `/sys` `/dev`（overlay）`/dev/pts` 和各個綁定 | 通過 |
 | 用 setpriv 以 uid 10226 和 3003、9997 群組執行；清掉 `LD_LIBRARY_PATH`；工作目錄 | 通過 |
 | rootfs 沒有 setpriv 時改用 `chroot --userspec` | 通過 |
@@ -165,5 +197,10 @@ chroot 沒有改到快捷鍵的程式碼，在 chroot 下快速確認 `doc/keybo
 | B 的 supervisor 被 SIGKILL、guest 留著時啟動 C：C 清掉 root 目錄是 rootfs 的殘留程序 | 通過 |
 | `stop <pid> <啟動時間>`：停掉 supervisor 和 guest，state 是 `stopped <pid> <啟動時間>`；啟動時間不符時不會針對那個 pid，舊格式的 state 標成 `stopped` | 通過 |
 | 維護模式和 fix-owner（改版後重測） | 通過 |
+| 桌面 root 權限：root 代理在自己的 namespace 卸掉對應過的 passwd、group，桌面仍看到對應過的版本 | 通過 |
+| `sudo`（以 uid 10226 執行）：root 帳號鎖住時提示；`id` 是 root；保留工作目錄、`DISPLAY`、引號、結束碼；`-i`、`-s`、`-u root`、`-u nobody`、從 stdin 讀；`root-shell` 有 pty；sshd 只啟動一次 | 通過 |
+| root 終端機：容器裡沒有終端機程式時回報原因 | 通過 |
+| 停止時結束 root 代理和 sshd；supervisor 被 SIGKILL 後，下一次啟動清掉舊的代理和 sshd | 通過 |
+| fix-owner 改回 rootfs、`/tmp`、`/run` 裡 root 建立的檔案（含 sshd 主機金鑰），App 資料目錄以外的目錄不碰 | 通過 |
 
-只有實機能確認的：Android 的 mksh、Magisk 和 KernelSU 的 su（mount namespace 模式、終端機）、`runcon` 切換 SELinux 層級、Android `/dev` 的 overlay、`/proc` 的 hidepid、FUSE 儲存空間、兩個前端的 socket 連線、App 的介面和提示。
+只有實機能確認的：Android 的 mksh、Magisk 和 KernelSU 的 su（mount namespace 模式、終端機）、`runcon` 切換 SELinux 層級、Android `/dev` 的 overlay、`/proc` 的 hidepid、FUSE 儲存空間、兩個前端的 socket 連線、App 的介面和提示；桌面 root 權限的 FIFO（App 建立的 SELinux 標籤）、root 終端機連到 X 和輸入法、Android 上的 sshd（Debian 的 openssh-server、`/proc/net/tcp` 讀不讀得到）。
