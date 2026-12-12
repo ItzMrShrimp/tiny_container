@@ -25,6 +25,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.LayoutInflater
 import android.view.ViewGroup
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
@@ -120,6 +121,13 @@ class SettingsFragment : Fragment() {
                 }
             }
             "container_backend" -> showBackendDialog()
+            "root_maintenance" -> {
+                if (Global.rootMaintenancePending) {
+                    viewModel.setRootMaintenance(false)
+                } else {
+                    showMaintenanceDialog()
+                }
+            }
             "battery_unlimited" -> {
                 startActivity(
                     Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
@@ -142,6 +150,18 @@ class SettingsFragment : Fragment() {
             .setSingleChoiceItems(labels, values.indexOf(Global.containerBackend).coerceAtLeast(0)) { dialog, which ->
                 viewModel.setContainerBackend(values[which])
                 dialog.dismiss()
+            }
+            .setNegativeButton(R.string.tc4_btn_cancel, null)
+            .show()
+    }
+
+    private fun showMaintenanceDialog() {
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.tc4_settings_maintenance_title)
+            .setMessage(R.string.tc4_maintenance_dialog_message)
+            .setPositiveButton(R.string.tc4_btn_ok) { _, _ ->
+                viewModel.setRootMaintenance(true)
+                Toast.makeText(requireContext(), R.string.tc4_maintenance_scheduled, Toast.LENGTH_LONG).show()
             }
             .setNegativeButton(R.string.tc4_btn_cancel, null)
             .show()

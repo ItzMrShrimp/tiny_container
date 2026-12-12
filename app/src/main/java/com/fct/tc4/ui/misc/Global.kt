@@ -89,6 +89,11 @@ object Global {
         get() = sharedPrefs.getString("container_backend", BACKEND_PROOT) ?: BACKEND_PROOT
         set(value) = sharedPrefs.edit { putString("container_backend", value) }
 
+    /** 下次啟動容器時以 root 維護模式啟動（一次性，啟動時清除） */
+    var rootMaintenancePending: Boolean
+        get() = sharedPrefs.getBoolean("root_maintenance", false)
+        set(value) = sharedPrefs.edit { putBoolean("root_maintenance", value) }
+
     const val BACKEND_PROOT = "proot"
     const val BACKEND_CHROOT = "chroot"
     const val BACKEND_AUTO = "auto"

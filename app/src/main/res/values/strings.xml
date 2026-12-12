@@ -114,6 +114,13 @@
     <string name="tc4_chroot_reason_mount">mounting failed</string>
     <string name="tc4_chroot_reason_identity">setpriv and chroot are missing in the container</string>
     <string name="tc4_chroot_reason_timeout">timed out</string>
+    <string name="tc4_settings_maintenance_title">Root Maintenance Mode</string>
+    <string name="tc4_settings_maintenance_desc">Next time a container starts, open only a root terminal in it through chroot (needs root), for installing packages or changing system files. Files are given back to the app when you exit.</string>
+    <string name="tc4_settings_maintenance_desc_pending">The next container start opens a root terminal. Tap to cancel.</string>
+    <string name="tc4_maintenance_dialog_message">The next time a container starts, it opens only a root terminal through chroot, without the desktop or other features. When you type exit, files are given back to the app.\n\nThis needs root. Commands run in this mode can change anything in the container.</string>
+    <string name="tc4_maintenance_scheduled">Exit the container and start it again to enter maintenance mode.</string>
+    <string name="tc4_chroot_maintenance_no_root">Root maintenance mode needs root, but su is not available. Starting normally.</string>
+    <string name="tc4_chroot_owner_fix_pending">Some container files may still be owned by root. They will be given back to the app the next time root is available.</string>
     <string name="tc4_settings_legacy_proot_title">Use Legacy Proot</string>
     <string name="tc4_settings_legacy_proot_desc">The latest proot brings exciting bwrap and netlink emulation.\nIt improves compatibility, but also slows down loading in some scenarios (e.g. network video playback becomes laggy).\n*This setting is global. For per-container settings, change the proot binary in /.tiny.yaml\'s boot command to proot-classic or proot-latest.\nTakes effect on next container launch</string>
     <string name="tc4_settings_reset_bootstrap_title">Reinstall Bootstrap</string>

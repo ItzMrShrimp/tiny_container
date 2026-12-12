@@ -205,7 +205,7 @@ class ContainerMainViewModel(
 
     @Suppress("UNCHECKED_CAST")
     private suspend fun launchContainer() {
-        val backend = ChrootBackend.choose(getApplication())
+        val backend = ChrootBackend.choose(getApplication(), code)
         backend.notice?.let { showNotice(it) }
 
         val merged = collectEnabledOptions()
@@ -231,7 +231,9 @@ class ContainerMainViewModel(
 
         // 写入临时脚本文件，绕过 PTY 单行 4096 字节限制
         val bootScript = File("${getApplication<Application>().filesDir}/boot_${code}.sh")
-        val chroot = if (backend.useChroot) ChrootBackend.prepare(getApplication(), code, resolvedBootCmd) else null
+        val chroot = if (backend.useChroot) {
+            ChrootBackend.prepare(getApplication(), code, resolvedBootCmd, backend.maintenance)
+        } else null
         if (chroot is ChrootBackend.Preparation.Ready) {
             bootScript.writeText(chroot.bootScript)
         } else {
@@ -242,6 +244,8 @@ class ContainerMainViewModel(
         if (chroot is ChrootBackend.Preparation.Ready) {
             val result = ChrootBackend.awaitStart(getApplication(), chroot)
             if (result is ChrootBackend.StartResult.FellBack) showNotice(result.notice)
+            // root 維護模式只開終端機，不送 post_start 指令也不啟動圖形和其他功能
+            else if (backend.maintenance) return
         }
 
         for (cmd in merged.postStartContainerCommands) {

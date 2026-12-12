@@ -87,6 +87,12 @@ class SettingsViewModel(
         refresh()
     }
 
+    /** 預約或取消下次啟動時的 root 維護模式 */
+    fun setRootMaintenance(pending: Boolean) {
+        Global.rootMaintenancePending = pending
+        refresh()
+    }
+
     private fun refresh() {
         _items.value = listOf(
             ActionSetting(
@@ -120,6 +126,12 @@ class SettingsViewModel(
                     Global.BACKEND_AUTO -> R.string.tc4_settings_backend_desc_auto
                     else -> R.string.tc4_settings_backend_desc_proot
                 }
+            ),
+            ActionSetting(
+                id = "root_maintenance",
+                titleRes = R.string.tc4_settings_maintenance_title,
+                descriptionRes = if (Global.rootMaintenancePending) R.string.tc4_settings_maintenance_desc_pending
+                else R.string.tc4_settings_maintenance_desc
             ),
             SwitchSetting(
                 id = "use_legacy_proot",

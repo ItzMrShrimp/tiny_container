@@ -52,8 +52,8 @@ object ChrootBackend {
     /** 停止要在離開容器頁之後繼續進行，不能跟著 ViewModel 取消 */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    /** 這次啟動要用的後端；[notice] 是要提示使用者的訊息 */
-    data class Decision(val useChroot: Boolean, val notice: String? = null)
+    /** 這次啟動要用的後端；[maintenance] 是 root 維護模式；[notice] 是要提示使用者的訊息 */
+    data class Decision(val useChroot: Boolean, val maintenance: Boolean = false, val notice: String? = null)
 
     sealed interface Preparation {
         /** [bootScript] 取代原本的 `exec <boot_command>` */
@@ -69,33 +69,74 @@ object ChrootBackend {
     fun stateDir(context: Context, code: String) = File(context.filesDir, "chroot/$code")
 
     /**
-     * 依設定決定用哪個後端。設定是 proot 時完全不呼叫 su；其他情況每次都重新檢查 root。
-     * 會阻塞（等待 su 授權），不要在主執行緒呼叫。
+     * 依設定決定用哪個後端。設定是 proot、也沒有維護模式或待修復的擁有者時，完全不呼叫 su；
+     * 其他情況每次都重新檢查 root。會阻塞（等待 su 授權或修復擁有者），不要在主執行緒呼叫。
      */
-    fun choose(context: Context): Decision {
+    fun choose(context: Context, code: String): Decision {
+        val maintenance = Global.rootMaintenancePending
+        if (maintenance) Global.rootMaintenancePending = false // 一次性
+        val ownerFixPending = File(stateDir(context, code), "owner-fix").exists()
         val setting = Global.containerBackend
-        if (setting == Global.BACKEND_PROOT) return Decision(false)
+        if (setting == Global.BACKEND_PROOT && !maintenance && !ownerFixPending) return Decision(false)
+
         val root = RootShell.isAvailable()
-        Log.i(TAG, "Backend setting: $setting, root: $root")
-        if (root) return Decision(true)
-        val notice = if (setting == Global.BACKEND_CHROOT) context.getString(R.string.tc4_chroot_no_root) else null
-        return Decision(false, notice)
+        Log.i(TAG, "Backend setting: $setting, maintenance: $maintenance, owner fix: $ownerFixPending, root: $root")
+        val notices = mutableListOf<String>()
+        if (ownerFixPending && !(root && fixOwner(context, code))) {
+            notices += context.getString(R.string.tc4_chroot_owner_fix_pending)
+        }
+        fun notice() = notices.joinToString("\n").ifEmpty { null }
+
+        if (maintenance) {
+            if (root) return Decision(true, maintenance = true, notice = notice())
+            notices += context.getString(R.string.tc4_chroot_maintenance_no_root)
+        }
+        if (setting != Global.BACKEND_PROOT && root) return Decision(true, notice = notice())
+        if (setting == Global.BACKEND_CHROOT) notices += context.getString(R.string.tc4_chroot_no_root)
+        return Decision(false, notice = notice())
+    }
+
+    /**
+     * root 維護模式結束後沒有完成的擁有者修復，在這裡補做（私有 namespace 之外，以 root 執行）。
+     * 只接受 rootfs 是這個容器預設的目錄，避免照著被改過的 config.sh 改到別的地方。
+     */
+    private fun fixOwner(context: Context, code: String): Boolean {
+        val dir = stateDir(context, code)
+        val root = runCatching {
+            File(dir, "config.sh").readLines().first { it.startsWith("ROOT=") }
+                .removePrefix("ROOT=").removeSurrounding("'")
+        }.getOrNull()
+        val expected = File(context.dataDir, code).canonicalPath
+        if (root == null || File(root).canonicalPath != expected) {
+            Log.w(TAG, "Not fixing owners: rootfs $root is not $expected")
+            return false
+        }
+        context.assets.open("chroot/supervisor.sh").use { input ->
+            File(dir, "supervisor.sh").outputStream().use { input.copyTo(it) }
+        }
+        Log.i(TAG, "Giving $root back to the app")
+        val result = RootShell.run(
+            "/system/bin/sh ${shellQuote("$dir/supervisor.sh")} ${shellQuote(dir.path)} fix-owner",
+            10 * 60_000L
+        )
+        return result?.isSuccess == true && !File(dir, "owner-fix").exists()
     }
 
     /**
      * 轉換 boot_command 並寫好狀態目錄。轉換不了時傳回 [Preparation.Failed]，呼叫端改用 proot。
      * @param bootCommand 已經換掉 $EXTRA_ARGS 等變數的 boot_command
+     * @param maintenance root 維護模式：以 root 只開終端機，結束後把擁有者改回 App
      */
-    fun prepare(context: Context, code: String, bootCommand: String): Preparation {
+    fun prepare(context: Context, code: String, bootCommand: String, maintenance: Boolean): Preparation {
         return try {
-            prepareOrThrow(context, code, bootCommand)
+            prepareOrThrow(context, code, bootCommand, maintenance)
         } catch (e: Exception) {
             Log.w(TAG, "Cannot prepare chroot: ${e.message}", e)
             Preparation.Failed(fallbackNotice(context, R.string.tc4_chroot_reason_command))
         }
     }
 
-    private fun prepareOrThrow(context: Context, code: String, bootCommand: String): Preparation {
+    private fun prepareOrThrow(context: Context, code: String, bootCommand: String, maintenance: Boolean): Preparation {
         val filesDir = context.filesDir.absolutePath
         val variables = mapOf(
             "BIN_DIR" to "$filesDir/bootstrap/bin",
@@ -124,29 +165,34 @@ object ChrootBackend {
         val appGid = Os.getgid()
         val groups = readGroups().filter { it != appGid }
         val extraMounts = mutableListOf<Mount>()
+        var user = ProotCommandTranslator.GuestUser("root", "/root")
 
-        // 把 --change-id 的使用者對應到 App 的 uid，並加入 Android 的網路群組
-        val guestUid = plan.changeId?.first ?: 0
-        val guestGid = plan.changeId?.second ?: 0
-        val passwdTarget = ProotCommandTranslator.resolveInRoot(root, "/etc/passwd")
-        val passwdText = File(root, passwdTarget).takeIf { it.isFile }?.readText() ?: ""
-        val (passwd, user) = ProotCommandTranslator.mapPasswd(passwdText, guestUid, appUid, appGid)
-        File(dir, "passwd").writeText(passwd)
-        extraMounts += Mount(MountKind.BIND_RO, "$dir/passwd", passwdTarget)
+        // 維護模式以 root 執行，看到的是 rootfs 原本的帳號和 sudo
+        if (!maintenance) {
+            // 把 --change-id 的使用者對應到 App 的 uid，並加入 Android 的網路群組
+            val guestUid = plan.changeId?.first ?: 0
+            val guestGid = plan.changeId?.second ?: 0
+            val passwdTarget = ProotCommandTranslator.resolveInRoot(root, "/etc/passwd")
+            val passwdText = File(root, passwdTarget).takeIf { it.isFile }?.readText() ?: ""
+            val (passwd, guestUser) = ProotCommandTranslator.mapPasswd(passwdText, guestUid, appUid, appGid)
+            user = guestUser
+            File(dir, "passwd").writeText(passwd)
+            extraMounts += Mount(MountKind.BIND_RO, "$dir/passwd", passwdTarget)
 
-        val groupTarget = ProotCommandTranslator.resolveInRoot(root, "/etc/group")
-        val groupText = File(root, groupTarget).takeIf { it.isFile }?.readText() ?: ""
-        File(dir, "group").writeText(ProotCommandTranslator.mapGroup(groupText, guestGid, user.name, appGid, groups))
-        extraMounts += Mount(MountKind.BIND_RO, "$dir/group", groupTarget)
+            val groupTarget = ProotCommandTranslator.resolveInRoot(root, "/etc/group")
+            val groupText = File(root, groupTarget).takeIf { it.isFile }?.readText() ?: ""
+            File(dir, "group").writeText(ProotCommandTranslator.mapGroup(groupText, guestGid, user.name, appGid, groups))
+            extraMounts += Mount(MountKind.BIND_RO, "$dir/group", groupTarget)
 
-        // App 的 uid 拿不到 root，sudo 換成提示腳本
-        val sudoTarget = ProotCommandTranslator.resolveInRoot(root, "/usr/bin/sudo")
-        if (File(root, sudoTarget).isFile) {
-            File(dir, "sudo").apply {
-                writeText(SUDO_SHIM)
-                setExecutable(true, false)
+            // App 的 uid 拿不到 root，sudo 換成提示腳本
+            val sudoTarget = ProotCommandTranslator.resolveInRoot(root, "/usr/bin/sudo")
+            if (File(root, sudoTarget).isFile) {
+                File(dir, "sudo").apply {
+                    writeText(SUDO_SHIM)
+                    setExecutable(true, false)
+                }
+                extraMounts += Mount(MountKind.BIND_RO, "$dir/sudo", sudoTarget)
             }
-            extraMounts += Mount(MountKind.BIND_RO, "$dir/sudo", sudoTarget)
         }
 
         // rootfs 沒有可用的 DNS 設定時補一份
@@ -167,7 +213,7 @@ object ChrootBackend {
 
         val config = linkedMapOf(
             "ROOT" to plan.rootfs,
-            "MODE" to "normal",
+            "MODE" to if (maintenance) "maintenance" else "normal",
             "APP_UID" to appUid.toString(),
             "APP_GID" to appGid.toString(),
             "APP_GROUPS" to groups.joinToString(","),
@@ -184,21 +230,23 @@ object ChrootBackend {
         context.assets.open("chroot/supervisor.sh").use { input ->
             File(dir, "supervisor.sh").outputStream().use { input.copyTo(it) }
         }
-        Log.i(TAG, "Prepared ${mounts.size} mounts in $dir")
-        return Preparation.Ready(dir, bootScript(dir, bootCommand))
+        Log.i(TAG, "Prepared ${mounts.size} mounts in $dir" + if (maintenance) " for root maintenance" else "")
+        return Preparation.Ready(dir, bootScript(dir, bootCommand, maintenance))
     }
 
     /**
      * 開機腳本：以 root 執行 supervisor；它沒有開始執行 chroot 時，改用原本的 proot 指令。
      * `$$` 是終端機 shell 的 pid，supervisor 用它進入 App 的 mount namespace。
      * 改用 proot 時寫 fallback 檔（不寫 state，因為 state 是 root 建立的）。
+     * 維護模式在私有 namespace 結束後，用同一個 su 執行 fix-owner 把擁有者改回 App。
      */
-    private fun bootScript(dir: File, bootCommand: String): String {
-        val supervisor = "/system/bin/sh ${shellQuote("$dir/supervisor.sh")} ${shellQuote(dir.path)} start "
+    private fun bootScript(dir: File, bootCommand: String, maintenance: Boolean): String {
+        val sh = "/system/bin/sh ${shellQuote("$dir/supervisor.sh")} ${shellQuote(dir.path)}"
+        val fixOwner = if (maintenance) shellQuote("; $sh fix-owner") else ""
         // boot_command 可能有多行，不能套 trimIndent
         return listOf(
             "TC4_DIR=${shellQuote(dir.path)}",
-            "TC4_CMD=${shellQuote(supervisor)}\"\$\$\"",
+            "TC4_CMD=${shellQuote("$sh start ")}\"\$\$\"$fixOwner",
             "PATH=\"\$PATH:/system/bin:/system/xbin\" su -c \"\$TC4_CMD\"",
             "if [ ! -e \"\$TC4_DIR/started\" ]; then",
             "echo fallback > \"\$TC4_DIR/fallback\"",
@@ -356,7 +404,8 @@ object ChrootBackend {
 
     private const val SUDO_SHIM = """#!/bin/sh
 echo "sudo is not available with the chroot backend." >&2
-echo "chroot 後端不能使用 sudo。" >&2
+echo "Use root maintenance mode in Tiny Container settings to run commands as root." >&2
+echo "chroot 後端不能使用 sudo，請到小小容器設定頁的「root 維護模式」以 root 執行指令。" >&2
 exit 1
 """
 }

@@ -33,6 +33,7 @@
 #   state      starting / mounting / ready <pid> <namespace> <guest pid> / stopped，App 讀它判斷進度
 #   reason     失敗原因代號（root、namespace、mount、identity、cancelled）
 #   started    chroot 已經開始執行，開機腳本看不到它就改用 proot
+#   owner-fix  維護模式開始後建立，fix-owner 完成後刪除
 #   log        詳細記錄，另外也寫進 logcat（tag ChrootBackend）
 #
 # 掛載只做在私有的 mount namespace 裡，所有程序結束後核心會自動收掉；
@@ -380,6 +381,8 @@ launch_guest() {
     if [ "$MODE" = maintenance ]; then
         home=/root
         user=root
+        # 先留下記號：維護模式中途被打斷時，App 下次啟動會補做 fix-owner
+        : >"$DIR/owner-fix" && own "$DIR/owner-fix"
         echo "[chroot] root maintenance mode. Files will be given back to the app when you exit." >&2
         echo "[chroot] root 維護模式，輸入 exit 結束後會把檔案擁有者改回 App。" >&2
         # shellcheck disable=SC2016
