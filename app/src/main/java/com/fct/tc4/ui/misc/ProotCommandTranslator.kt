@@ -230,6 +230,36 @@ object ProotCommandTranslator {
         return kept to removed
     }
 
+    /**
+     * 在 guest 指令開頭的 `env` 參數裡，把 [extra] 加到冒號分隔的路徑變數 [name] 後面；
+     * 原本沒有設定時用 [default]（規範的預設值）再加上 [extra]。開頭不是 env 時原樣傳回。
+     * 例如桌面 root 權限把 /run/tc4/share 加進 XDG_DATA_DIRS，選單就有「Root 終端機」，不用寫進 rootfs。
+     */
+    fun withEnvPath(command: List<String>, name: String, default: String, extra: String): List<String> {
+        if (command.firstOrNull()?.substringAfterLast('/') != "env") return command
+        val result = command.toMutableList()
+        var options = true
+        var i = 1
+        while (i < result.size) {
+            val arg = result[i]
+            when {
+                options && arg == "--" -> options = false
+                options && (arg == "-u" || arg == "--unset") -> i++
+                options && arg.startsWith("-") -> {}
+                arg.startsWith("$name=") -> {
+                    result[i] = if (arg.length > name.length + 1) "$arg:$extra" else "$name=$default:$extra"
+                    return result
+                }
+                '=' in arg -> {}
+                else -> break
+            }
+            i++
+        }
+        // 放在要執行的程式前面；有 -- 時放在它後面，env 才不會把它當成程式
+        result.add(minOf(i, result.size), "$name=$default:$extra")
+        return result
+    }
+
     data class GuestUser(val name: String, val home: String)
 
     /**

@@ -58,6 +58,9 @@ object ChrootBackend {
      * user namespace 時會直接無法啟動，Firefox 只會退回只用 seccomp。
      */
     private val CHROOT_UNSET_ENV = setOf("MOZ_FAKE_NO_SANDBOX")
+    /** 桌面 root 權限：root 代理的目錄在容器裡的位置、root sshd 的 port */
+    private const val AGENT_GUEST_DIR = "/run/tc4"
+    private const val ROOT_SSH_PORT = 2222
     /** log 保留幾代（log.1 是上一次） */
     private const val LOG_GENERATIONS = 3
 
@@ -180,6 +183,11 @@ object ChrootBackend {
         val groups = readGroups().filter { it != appGid }
         val extraMounts = mutableListOf<Mount>()
         var user = ProotCommandTranslator.GuestUser("root", "/root")
+        // 桌面 root 權限：root 代理的 FIFO 和桌面用的指令放在 agent/，掛到容器的 /run/tc4
+        val agent = if (!maintenance && Global.chrootDesktopRoot) {
+            runCatching { prepareAgent(context, dir) }.onFailure { Log.w(TAG, "Desktop root access is off: cannot prepare the agent", it) }.getOrNull()
+        } else null
+        if (agent != null) extraMounts += Mount(MountKind.BIND, agent.path, AGENT_GUEST_DIR)
 
         // 維護模式以 root 執行，看到的是 rootfs 原本的帳號和 sudo
         if (!maintenance) {
@@ -198,14 +206,18 @@ object ChrootBackend {
             File(dir, "group").writeText(ProotCommandTranslator.mapGroup(groupText, guestGid, user.name, appGid, groups))
             extraMounts += Mount(MountKind.BIND_RO, "$dir/group", groupTarget)
 
-            // App 的 uid 拿不到 root，sudo 換成提示腳本
+            // App 的 uid 拿不到 root：開了桌面 root 權限時 sudo 改走 root 代理，否則換成提示腳本
             val sudoTarget = ProotCommandTranslator.resolveInRoot(root, "/usr/bin/sudo")
             if (File(root, sudoTarget).isFile) {
-                File(dir, "sudo").apply {
-                    writeText(SUDO_SHIM)
-                    setExecutable(true, false)
+                if (agent != null) {
+                    extraMounts += Mount(MountKind.BIND_RO, "$agent/tc4-root", sudoTarget)
+                } else {
+                    File(dir, "sudo").apply {
+                        writeText(SUDO_SHIM)
+                        setExecutable(true, false)
+                    }
+                    extraMounts += Mount(MountKind.BIND_RO, "$dir/sudo", sudoTarget)
                 }
-                extraMounts += Mount(MountKind.BIND_RO, "$dir/sudo", sudoTarget)
             }
         }
 
@@ -224,8 +236,12 @@ object ChrootBackend {
             "${it.kind.name.lowercase()}\t${it.source}\t${it.target}\n"
         })
         // proot 才需要的環境變數（例如讓 Firefox 不用沙箱）在 chroot 下拿掉
-        val (guestCommand, unset) = ProotCommandTranslator.withoutEnv(plan.guestCommand, CHROOT_UNSET_ENV)
+        val (withoutProotEnv, unset) = ProotCommandTranslator.withoutEnv(plan.guestCommand, CHROOT_UNSET_ENV)
         if (unset.isNotEmpty()) Log.i(TAG, "Not passing to the chroot guest: ${unset.joinToString(" ")}")
+        // 選單的「Root 終端機」
+        val guestCommand = if (agent == null) withoutProotEnv else ProotCommandTranslator.withEnvPath(
+            withoutProotEnv, "XDG_DATA_DIRS", "/usr/local/share:/usr/share", "$AGENT_GUEST_DIR/share"
+        )
         File(dir, "guest.sh").writeText("set -- ${guestCommand.joinToString(" ") { shellQuote(it) }}\n")
 
         val config = linkedMapOf(
@@ -240,13 +256,65 @@ object ChrootBackend {
             "LIB" to "$filesDir/bootstrap/lib",
             "GUEST_CWD" to (plan.cwd ?: "/"),
             "GUEST_HOME" to user.home,
-            "GUEST_USER" to user.name
+            "GUEST_USER" to user.name,
+            "DESKTOP_ROOT" to if (agent != null) "1" else "0",
+            "ROOT_SSH_PORT" to ROOT_SSH_PORT.toString(),
+            "FIX_EXTRA" to ownedBindSources(context, mounts, root, dir).joinToString(":")
         )
         File(dir, "config.sh").writeText(config.entries.joinToString("") { "${it.key}=${shellQuote(it.value)}\n" })
 
         copySupervisor(context, dir)
-        Log.i(TAG, "Prepared ${mounts.size} mounts in $dir" + if (maintenance) " for root maintenance" else "")
+        Log.i(TAG, "Prepared ${mounts.size} mounts in $dir" + when {
+            maintenance -> " for root maintenance"
+            agent != null -> " with desktop root access"
+            else -> ""
+        })
         return Preparation.Ready(dir, bootScript(dir, bootCommand, maintenance))
+    }
+
+    /**
+     * 準備桌面 root 權限的 agent/（容器裡的 /run/tc4），只有 App 讀寫得到：
+     * - request：給 root 代理的 FIFO
+     * - tc4-root：桌面用的指令，root-terminal、root-shell 是它的連結，也蓋在 /usr/bin/sudo 上
+     * - share/applications：選單的「Root 終端機」
+     * 上一次的回覆、主機金鑰清單和 port 刪掉，由 root 代理重新產生；sshd 的用戶端金鑰 tc4_root 留著。
+     */
+    private fun prepareAgent(context: Context, dir: File): File {
+        val agent = File(dir, "agent")
+        if (!agent.isDirectory && !agent.mkdirs()) throw IllegalStateException("cannot create $agent")
+        Os.chmod(agent.path, "700".toInt(8))
+        agent.listFiles()?.filter { it.name.startsWith("reply.") }?.forEach { it.delete() }
+        for (name in listOf("request", "known_hosts", "ssh-port", "root-terminal", "root-shell")) File(agent, name).delete()
+        Os.mkfifo(File(agent, "request").path, "600".toInt(8))
+        val temp = File(agent, "tc4-root.tmp")
+        context.assets.open("chroot/tc4-root.sh").use { input ->
+            temp.outputStream().use { input.copyTo(it) }
+        }
+        Os.chmod(temp.path, "755".toInt(8))
+        if (!temp.renameTo(File(agent, "tc4-root"))) throw IllegalStateException("cannot install tc4-root")
+        Os.symlink("tc4-root", File(agent, "root-terminal").path)
+        Os.symlink("tc4-root", File(agent, "root-shell").path)
+        val menu = File(agent, "share/applications")
+        if (!menu.isDirectory && !menu.mkdirs()) throw IllegalStateException("cannot create $menu")
+        File(menu, "tc4-root-terminal.desktop").writeText(ROOT_TERMINAL_DESKTOP)
+        return agent
+    }
+
+    /**
+     * fix-owner 另外要改回 App 的目錄：可寫入地掛進容器、在 App 的資料目錄裡的來源，例如 /tmp、/run。
+     * 不包含 rootfs（fix-owner 本來就會處理）、狀態目錄，也不包含整個裝著 rootfs 的目錄。
+     */
+    private fun ownedBindSources(context: Context, mounts: List<Mount>, root: File, dir: File): List<String> {
+        val data = context.dataDir.canonicalPath
+        val rootPath = root.canonicalPath
+        val dirPath = dir.canonicalPath
+        fun under(path: String, base: String) = path == base || path.startsWith("$base/")
+        return mounts.filter { it.kind == MountKind.BIND }
+            .mapNotNull { runCatching { File(it.source).canonicalFile }.getOrNull() }
+            .filter { it.isDirectory }
+            .map { it.path }
+            .filter { under(it, data) && it != data && !under(it, rootPath) && !under(rootPath, it) && !under(it, dirPath) }
+            .distinct()
     }
 
     /**
@@ -489,8 +557,25 @@ object ChrootBackend {
 
     private const val SUDO_SHIM = """#!/bin/sh
 echo "sudo is not available with the chroot backend." >&2
-echo "Use root maintenance mode in Tiny Container settings to run commands as root." >&2
-echo "chroot 後端不能使用 sudo，請到小小容器設定頁的「root 維護模式」以 root 執行指令。" >&2
+echo "Use root maintenance mode in Tiny Container settings to run commands as root," >&2
+echo "or turn on Desktop Root Access there." >&2
+echo "chroot 後端不能使用 sudo，請到小小容器設定頁的「root 維護模式」以 root 執行指令，" >&2
+echo "或在那裡開啟「桌面 root 權限」。" >&2
 exit 1
+"""
+
+    private const val ROOT_TERMINAL_DESKTOP = """[Desktop Entry]
+Type=Application
+Name=Root Terminal
+Name[zh_TW]=Root 終端機
+Name[zh_CN]=Root 终端
+Comment=Open a terminal as root (Tiny Container)
+Comment[zh_TW]=以 root 身分開啟終端機（小小容器）
+Comment[zh_CN]=以 root 身份打开终端（小小容器）
+Exec=/run/tc4/root-terminal
+Icon=utilities-terminal
+Terminal=false
+Categories=System;
+StartupNotify=false
 """
 }

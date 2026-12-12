@@ -77,6 +77,7 @@ class SettingsViewModel(
             "use_legacy_proot" -> Global.useLegacyProot = newChecked
             "auto_check_update" -> Global.autoCheckUpdate = newChecked
             "capture_system_keys" -> Global.captureSystemKeys = newChecked
+            "chroot_desktop_root" -> Global.chrootDesktopRoot = newChecked
         }
         refresh()
     }
@@ -137,6 +138,12 @@ class SettingsViewModel(
                 titleRes = R.string.tc4_settings_maintenance_title,
                 descriptionRes = if (Global.rootMaintenancePending) R.string.tc4_settings_maintenance_desc_pending
                 else R.string.tc4_settings_maintenance_desc
+            ),
+            SwitchSetting(
+                id = "chroot_desktop_root",
+                titleRes = R.string.tc4_settings_desktop_root_title,
+                descriptionRes = R.string.tc4_settings_desktop_root_desc,
+                isChecked = Global.chrootDesktopRoot
             ),
             SwitchSetting(
                 id = "use_legacy_proot",

@@ -94,6 +94,14 @@ object Global {
         get() = sharedPrefs.getBoolean("root_maintenance", false)
         set(value) = sharedPrefs.edit { putBoolean("root_maintenance", value) }
 
+    /**
+     * chroot 一般模式下開啟桌面 root 權限：桌面可以開 root 終端機，裝了 openssh-server 後 sudo 也能用。
+     * 開啟後容器裡任何程式都能取得裝置的 root，所以預設關閉。
+     */
+    var chrootDesktopRoot: Boolean
+        get() = sharedPrefs.getBoolean("chroot_desktop_root", false)
+        set(value) = sharedPrefs.edit { putBoolean("chroot_desktop_root", value) }
+
     const val BACKEND_PROOT = "proot"
     const val BACKEND_CHROOT = "chroot"
     const val BACKEND_AUTO = "auto"

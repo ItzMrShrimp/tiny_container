@@ -255,4 +255,49 @@ class ProotCommandTranslatorTest {
         val bash = listOf("/bin/bash", "A=1")
         assertEquals(bash to emptyList<String>(), ProotCommandTranslator.withoutEnv(bash, names))
     }
+
+    @Test
+    fun addsToAnEnvPathVariable() {
+        fun add(vararg command: String) = ProotCommandTranslator.withEnvPath(
+            command.toList(), "XDG_DATA_DIRS", "/usr/local/share:/usr/share", "/run/tc4/share"
+        )
+        // 沒有設定時用預設值，放在程式前面
+        assertEquals(
+            listOf("env", "-i", "A=1", "XDG_DATA_DIRS=/usr/local/share:/usr/share:/run/tc4/share", "/bin/bash", "-l"),
+            add("env", "-i", "A=1", "/bin/bash", "-l")
+        )
+        // 已經有設定時接在後面；空值當作沒有設定
+        assertEquals(
+            listOf("/usr/bin/env", "XDG_DATA_DIRS=/opt/share:/run/tc4/share", "prog"),
+            add("/usr/bin/env", "XDG_DATA_DIRS=/opt/share", "prog")
+        )
+        assertEquals(
+            listOf("env", "XDG_DATA_DIRS=/usr/local/share:/usr/share:/run/tc4/share", "prog"),
+            add("env", "XDG_DATA_DIRS=", "prog")
+        )
+        // -u 的參數和程式本身的參數不算
+        assertEquals(
+            listOf("env", "-u", "XDG_DATA_DIRS=x", "XDG_DATA_DIRS=/usr/local/share:/usr/share:/run/tc4/share", "prog", "XDG_DATA_DIRS=y"),
+            add("env", "-u", "XDG_DATA_DIRS=x", "prog", "XDG_DATA_DIRS=y")
+        )
+        // 有 -- 時放在它後面；沒有程式時放在最後
+        assertEquals(
+            listOf("env", "-i", "--", "XDG_DATA_DIRS=/usr/local/share:/usr/share:/run/tc4/share", "prog"),
+            add("env", "-i", "--", "prog")
+        )
+        assertEquals(listOf("env", "XDG_DATA_DIRS=/usr/local/share:/usr/share:/run/tc4/share"), add("env"))
+        // 開頭不是 env 時不動
+        assertEquals(listOf("/bin/bash", "-l"), add("/bin/bash", "-l"))
+    }
+
+    @Test
+    fun addsTheMenuDirectoryToTheTemplate() {
+        val plan = ProotCommandTranslator.translate(template, vars)
+        val command = ProotCommandTranslator.withEnvPath(
+            plan.guestCommand, "XDG_DATA_DIRS", "/usr/local/share:/usr/share", "/run/tc4/share"
+        )
+        assertEquals(plan.guestCommand.size + 1, command.size)
+        assertTrue("XDG_DATA_DIRS=/usr/local/share:/usr/share:/run/tc4/share" in command)
+        assertEquals(listOf("/bin/bash", "-l"), command.takeLast(2))
+    }
 }

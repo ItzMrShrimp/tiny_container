@@ -119,6 +119,8 @@
     <string name="tc4_maintenance_dialog_message">下次啟動容器時，會用 chroot 以 root 身分只開終端機，不啟動桌面和其他功能。輸入 exit 結束後，會把檔案擁有者改回 App。\n\n需要 root。在這個模式執行的指令可以修改容器裡的任何檔案。</string>
     <string name="tc4_maintenance_scheduled">退出容器後重新啟動，就會進入維護模式。</string>
     <string name="tc4_chroot_maintenance_no_root">root 維護模式需要 root，但無法使用 su，改為正常啟動。</string>
+    <string name="tc4_settings_desktop_root_title">桌面 root 權限（chroot）</string>
+    <string name="tc4_settings_desktop_root_desc">可以從容器的桌面開 root 終端機（選單的「Root 終端機」或 /run/tc4/root-terminal）。在裡面裝好 openssh-server 後，任何終端機裡的 sudo 和 /run/tc4/root-shell 也能用。\n注意：開啟後容器裡任何程式都能取得這台裝置的 root。\n下次啟動容器時生效</string>
     <string name="tc4_chroot_owner_fix_pending">容器裡可能還有檔案的擁有者是 root，下次有 root 時會改回 App。</string>
     <string name="tc4_settings_legacy_proot_title">使用舊版proot</string>
     <string name="tc4_settings_legacy_proot_desc">最新的proot帶來了令人興奮的bwrap和netlink模擬。它提升了相容性，但同時也影響了一些場景的載入速度（比如網路影片的載入會變得卡頓）。\n*這個設定是全域的，如果希望針對容器進行設定，請按需更改/.tiny.yaml的啟動命令的proot到proot-classic或proot-latest。\n下次啟動容器時生效</string>
