@@ -15,7 +15,7 @@
 adb logcat -s ChrootBackend
 ```
 
-App 端和 root 端的 supervisor 都用這個 tag。supervisor 另外把詳細記錄寫在 `/data/data/com.fct.tc4/files/chroot/<容器代號>/log`，前一次的記錄是 `log.old`。
+App 端和 root 端的 supervisor 都用這個 tag。supervisor 另外把詳細記錄寫在 `/data/data/com.fct.tc4/files/chroot/<容器代號>/log`，前三次的記錄是 `log.1`～`log.3`（`log.1` 是上一次）。
 
 要確認有沒有留下掛載，可以數所有程序看到的、在 App 資料夾底下的掛載點。容器執行中應該大於 0，停止後應該是 0：
 

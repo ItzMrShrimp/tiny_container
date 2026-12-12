@@ -34,7 +34,7 @@
 #   reason     失敗原因代號（root、namespace、mount、identity、cancelled）
 #   started    chroot 已經開始執行，開機腳本看不到它就改用 proot
 #   owner-fix  維護模式開始後建立，fix-owner 完成後刪除
-#   log        詳細記錄，另外也寫進 logcat（tag ChrootBackend）
+#   log        詳細記錄，另外也寫進 logcat（tag ChrootBackend）；App 每次啟動前輪替成 log.1～log.3
 #
 # 掛載只做在私有的 mount namespace 裡，所有程序結束後核心會自動收掉；
 # 停止時仍然會先結束 namespace 裡的程序，再由內往外卸載。

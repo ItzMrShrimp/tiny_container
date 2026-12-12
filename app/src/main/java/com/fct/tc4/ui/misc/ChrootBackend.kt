@@ -45,6 +45,8 @@ object ChrootBackend {
     private const val START_TIMEOUT_MS = 45_000L
     private const val FALLBACK_TIMEOUT_MS = 10_000L
     private const val STOP_TIMEOUT_MS = 15_000L
+    /** log 保留幾代（log.1 是上一次） */
+    private const val LOG_GENERATIONS = 3
 
     private val PID = Regex("\\d+")
     private val NAMESPACE = Regex("mnt:\\[\\d+]")
@@ -358,13 +360,18 @@ object ChrootBackend {
     private fun readState(dir: File): List<String> =
         runCatching { File(dir, "state").readText().trim().split(" ") }.getOrDefault(emptyList())
 
-    /** 上一次的 state 留給 supervisor 判斷是否要先結束舊的程序 */
+    /**
+     * 上一次的 state 留給 supervisor 判斷是否要先結束舊的程序。
+     * log 保留 [LOG_GENERATIONS] 代：log.1 是上一次，依序往後推。
+     */
     private fun resetState(dir: File) {
         val state = File(dir, "state")
         if (state.exists()) state.renameTo(File(dir, "state.old"))
-        listOf("started", "cancel", "reason", "fallback").forEach { File(dir, it).delete() }
-        val log = File(dir, "log")
-        if (log.exists()) log.renameTo(File(dir, "log.old"))
+        listOf("started", "cancel", "reason", "fallback", "log.old").forEach { File(dir, it).delete() }
+        for (i in LOG_GENERATIONS downTo 1) {
+            val from = File(dir, if (i == 1) "log" else "log.${i - 1}")
+            if (from.exists()) from.renameTo(File(dir, "log.$i"))
+        }
     }
 
     // ---------- 提示訊息 ----------
