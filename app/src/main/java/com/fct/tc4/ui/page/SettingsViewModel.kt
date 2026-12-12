@@ -128,6 +128,11 @@ class SettingsViewModel(
                 }
             ),
             ActionSetting(
+                id = "root_check",
+                titleRes = R.string.tc4_settings_root_check_title,
+                descriptionRes = R.string.tc4_settings_root_check_desc
+            ),
+            ActionSetting(
                 id = "root_maintenance",
                 titleRes = R.string.tc4_settings_maintenance_title,
                 descriptionRes = if (Global.rootMaintenancePending) R.string.tc4_settings_maintenance_desc_pending

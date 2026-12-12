@@ -106,6 +106,14 @@
     <string name="tc4_backend_proot">proot (every device)</string>
     <string name="tc4_backend_chroot">chroot (needs root)</string>
     <string name="tc4_backend_auto">Automatic</string>
+    <string name="tc4_settings_root_check_title">Check Root (su)</string>
+    <string name="tc4_settings_root_check_desc">Run su -c id and show the result, without starting a container.</string>
+    <string name="tc4_root_check_running">Running su -c id…</string>
+    <string name="tc4_root_check_ok">Root is available</string>
+    <string name="tc4_root_check_failed">Root is not available</string>
+    <string name="tc4_root_check_details">Command: su -c id\nExit code: %1$s\nstdout: %2$s\nstderr: %3$s\nError: %4$s\nTime: %5$d ms\n\nThe same result is logged under the logcat tag ChrootBackend.</string>
+    <string name="tc4_root_check_none">(none)</string>
+    <string name="tc4_root_check_timeout">no reply within %1$d ms</string>
     <string name="tc4_chroot_no_root">chroot needs root, but su is not available. Using proot.</string>
     <string name="tc4_chroot_fallback">chroot did not start (%1$s). Using proot. See logcat tag ChrootBackend for details.</string>
     <string name="tc4_chroot_reason_command">the boot command cannot be converted</string>

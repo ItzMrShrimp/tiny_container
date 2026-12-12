@@ -96,6 +96,14 @@
     <string name="tc4_backend_proot">proot（所有裝置）</string>
     <string name="tc4_backend_chroot">chroot（需要 root）</string>
     <string name="tc4_backend_auto">自動</string>
+    <string name="tc4_settings_root_check_title">檢查 root（su）</string>
+    <string name="tc4_settings_root_check_desc">直接執行 su -c id 並顯示結果，不會啟動容器。</string>
+    <string name="tc4_root_check_running">正在執行 su -c id……</string>
+    <string name="tc4_root_check_ok">可以使用 root</string>
+    <string name="tc4_root_check_failed">無法使用 root</string>
+    <string name="tc4_root_check_details">指令：su -c id\n結束碼：%1$s\nstdout：%2$s\nstderr：%3$s\n錯誤：%4$s\n耗時：%5$d 毫秒\n\n同樣的結果也會寫進 logcat 的 ChrootBackend。</string>
+    <string name="tc4_root_check_none">（無）</string>
+    <string name="tc4_root_check_timeout">%1$d 毫秒內沒有回應</string>
     <string name="tc4_chroot_no_root">chroot 需要 root，但無法使用 su，改用 proot。</string>
     <string name="tc4_chroot_fallback">chroot 沒有啟動（%1$s），改用 proot。詳情見 logcat 的 ChrootBackend。</string>
     <string name="tc4_chroot_reason_command">無法轉換啟動指令</string>

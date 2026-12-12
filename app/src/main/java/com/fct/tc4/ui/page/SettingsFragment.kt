@@ -40,10 +40,13 @@ import com.fct.tc4.databinding.Tc4SettingsActionItemBinding
 import com.fct.tc4.databinding.Tc4SettingsSwitchItemBinding
 import com.fct.tc4.ui.misc.Global
 import com.fct.tc4.ui.misc.LauncherShortcutDialogFragment
+import com.fct.tc4.ui.misc.RootShell
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.listitem.ListItemViewHolder
 import com.google.android.material.snackbar.Snackbar
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class SettingsFragment : Fragment() {
 
@@ -121,6 +124,7 @@ class SettingsFragment : Fragment() {
                 }
             }
             "container_backend" -> showBackendDialog()
+            "root_check" -> runRootCheck()
             "root_maintenance" -> {
                 if (Global.rootMaintenancePending) {
                     viewModel.setRootMaintenance(false)
@@ -153,6 +157,33 @@ class SettingsFragment : Fragment() {
             }
             .setNegativeButton(R.string.tc4_btn_cancel, null)
             .show()
+    }
+
+    /** 單獨執行 su -c id 並顯示結果，不必啟動容器就能確認 root 偵測 */
+    private fun runRootCheck() {
+        Toast.makeText(requireContext(), R.string.tc4_root_check_running, Toast.LENGTH_SHORT).show()
+        viewLifecycleOwner.lifecycleScope.launch {
+            val check = withContext(Dispatchers.IO) { RootShell.check() }
+            if (!isAdded) return@launch
+            val none = getString(R.string.tc4_root_check_none)
+            val error = when {
+                check.timedOut -> getString(R.string.tc4_root_check_timeout, RootShell.DETECT_TIMEOUT_MS)
+                else -> check.error ?: none
+            }
+            val message = getString(
+                R.string.tc4_root_check_details,
+                check.exitCode?.toString() ?: none,
+                check.stdout.trim().ifEmpty { none },
+                check.stderr.trim().ifEmpty { none },
+                error,
+                check.elapsedMs
+            )
+            MaterialAlertDialogBuilder(requireContext())
+                .setTitle(if (check.available) R.string.tc4_root_check_ok else R.string.tc4_root_check_failed)
+                .setMessage(message)
+                .setPositiveButton(R.string.tc4_btn_ok, null)
+                .show()
+        }
     }
 
     private fun showMaintenanceDialog() {
