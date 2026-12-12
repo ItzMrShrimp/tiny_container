@@ -37,7 +37,9 @@ import com.fct.tc4.R
 import com.fct.tc4.databinding.Tc4FragmentSettingsBinding
 import com.fct.tc4.databinding.Tc4SettingsActionItemBinding
 import com.fct.tc4.databinding.Tc4SettingsSwitchItemBinding
+import com.fct.tc4.ui.misc.Global
 import com.fct.tc4.ui.misc.LauncherShortcutDialogFragment
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.listitem.ListItemViewHolder
 import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.launch
@@ -117,6 +119,7 @@ class SettingsFragment : Fragment() {
                     }
                 }
             }
+            "container_backend" -> showBackendDialog()
             "battery_unlimited" -> {
                 startActivity(
                     Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
@@ -125,6 +128,23 @@ class SettingsFragment : Fragment() {
                 )
             }
         }
+    }
+
+    private fun showBackendDialog() {
+        val values = arrayOf(Global.BACKEND_PROOT, Global.BACKEND_CHROOT, Global.BACKEND_AUTO)
+        val labels = arrayOf(
+            getString(R.string.tc4_backend_proot),
+            getString(R.string.tc4_backend_chroot),
+            getString(R.string.tc4_backend_auto)
+        )
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.tc4_settings_backend_title)
+            .setSingleChoiceItems(labels, values.indexOf(Global.containerBackend).coerceAtLeast(0)) { dialog, which ->
+                viewModel.setContainerBackend(values[which])
+                dialog.dismiss()
+            }
+            .setNegativeButton(R.string.tc4_btn_cancel, null)
+            .show()
     }
 
     override fun onDestroyView() {

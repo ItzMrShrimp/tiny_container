@@ -84,6 +84,15 @@ object Global {
         get() = sharedPrefs.getBoolean("capture_system_keys", true)
         set(value) = sharedPrefs.edit { putBoolean("capture_system_keys", value) }
 
+    /** 容器後端：[BACKEND_PROOT]、[BACKEND_CHROOT] 或 [BACKEND_AUTO]（有 root 時用 chroot） */
+    var containerBackend: String
+        get() = sharedPrefs.getString("container_backend", BACKEND_PROOT) ?: BACKEND_PROOT
+        set(value) = sharedPrefs.edit { putString("container_backend", value) }
+
+    const val BACKEND_PROOT = "proot"
+    const val BACKEND_CHROOT = "chroot"
+    const val BACKEND_AUTO = "auto"
+
     lateinit var appContext: Context
 
     var terminalSession: TerminalSession? = null

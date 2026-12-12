@@ -81,6 +81,12 @@ class SettingsViewModel(
         refresh()
     }
 
+    /** 設定容器後端，下次啟動容器時生效 */
+    fun setContainerBackend(value: String) {
+        Global.containerBackend = value
+        refresh()
+    }
+
     private fun refresh() {
         _items.value = listOf(
             ActionSetting(
@@ -105,6 +111,15 @@ class SettingsViewModel(
                 titleRes = R.string.tc4_settings_capture_keys_title,
                 descriptionRes = R.string.tc4_settings_capture_keys_desc,
                 isChecked = Global.captureSystemKeys
+            ),
+            ActionSetting(
+                id = "container_backend",
+                titleRes = R.string.tc4_settings_backend_title,
+                descriptionRes = when (Global.containerBackend) {
+                    Global.BACKEND_CHROOT -> R.string.tc4_settings_backend_desc_chroot
+                    Global.BACKEND_AUTO -> R.string.tc4_settings_backend_desc_auto
+                    else -> R.string.tc4_settings_backend_desc_proot
+                }
             ),
             SwitchSetting(
                 id = "use_legacy_proot",
