@@ -26,6 +26,7 @@
 | 字型 | 加裝 fonts-noto-cjk；繁體中文優先用 Noto CJK TC | `files/etc/fonts/conf.d/43-tc4-noto-tc.conf` |
 | Firefox | zh-CN 語言包換成 zh-TW | `customize.sh` |
 | 主題 | tiny 的 xsettings 改成 Adwaita-dark、Adwaita 圖示，xfwm4 改成 Default（跟著 GTK 顏色）；GTK 4／libadwaita 用 gsettings 的 `color-scheme=prefer-dark`（系統預設值和 tiny 自己的 dconf 都寫）；桌布換成夜晚版 | `customize.sh`、`files/usr/share/glib-2.0/schemas/90_tc4-tw.gschema.override` |
+| 顯示 | AVNC 的螢幕縮放比從 0.5x 改成 1x（原生解析度）；字型 DPI 192、游標 48、xfwm4 用兩倍大的 Default-xhdpi、面板高度 32 改成 64，看起來和原本差不多大但比較清楚。Termux:X11 的解析度存在 App 裡，要自己改成「原生」；「高解析度支援」選項不要再開，否則會放大兩次 | `tiny_yaml.py`、`customize.sh` |
 | 輸入法 | 移除 fcitx5-rime 和 rime、libime 的資料，裝 fcitx5-chewing，tiny 的 fcitx5 預設新酷音 | `customize.sh` |
 | ㄇㄛ˙ | Debian trixie 的 libchewing 0.9.1 字庫沒有「麼 ㄇㄛ˙」，打 ㄇㄛ 再按 ˙ 注音會整個消失。用 `chewing-cli` 匯出字庫，補上新版 libchewing-data 多出的 5 個讀音（`chewing-extra.src`）後重建；用 `dpkg-divert` 保護，之後更新套件不會被蓋掉 | `customize.sh`、`chewing-extra.src`、`check_chewing.py` |
 | sudo | 預裝 openssh-server，chroot 後端開「桌面 root 權限」後 sudo 就能用（proot 本來就能免密碼 sudo）。刪掉建置時產生的主機金鑰，每台手機各自產生；Debian 自己的 sshd 只聽本機、不收密碼 | `customize.sh`、`files/etc/ssh/sshd_config.d/tc4.conf` |
