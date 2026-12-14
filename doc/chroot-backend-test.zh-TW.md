@@ -68,6 +68,10 @@ adb shell su -c "cat /proc/[0-9]*/mounts 2>/dev/null | grep -cE ' /data/(data|us
 | 同上，桌面開好後回到 App 再按「進入圖形介面」 | 直接回到同一個桌面，終端機沒有再送指令 | ☐ | ☐ |
 | 同上，容器還在啟動時就按（chroot 等 su 的時候比較容易按到） | 跟以前一樣只打開前端、不送指令；容器開好後再按一次會啟動桌面 | ☐ | ☐ |
 | 同上，在「功能」頁把 AVNC 的指令暫時改成 `true`（按「儲存並退出」，不要送出），再按「進入圖形介面」 | 大約 15 秒後提示「圖形介面沒有在 15 秒內啟動…」，不打開前端；測完改回原本的指令 | ☐ | — |
+| 開發人員選項打開「顯示更新頻率」，設定頁「桌面使用最高更新率」關著時顯示桌面，拖動視窗後停著不動 | 記下 Hz，和以前一樣由系統決定 | ☐ | ☐ |
+| 打開「桌面使用最高更新率」，回到桌面做同樣的事 | 停著不動時也維持螢幕的最高更新率（Tab S9+ 是 120 Hz）；logcat 的 `DisplayRefresh` 有 `asking for … at 120.0 Hz`。三星「動態流暢度」是「標準」時沒有作用，這是正常的 | ☐ | ☐ |
+| 開著設定時切回 App 主畫面、或切到別的 App | 那些畫面的更新率不受影響（只有前端的視窗會要求） | ☐ | ☐ |
+| 再關掉設定，回到桌面 | logcat 有 `leaving the refresh rate to the system`，更新率回到系統決定 | ☐ | ☐ |
 | 開啟瀏覽器、檔案管理員、終端機 | 正常開啟，沒有黑畫面或閃退 | ☐ | ☐ |
 | 播放聲音 | 有聲音（`.tiny.audio`） | ☐ | ☐ |
 | 麥克風（有啟用時） | 可以錄音（`.tiny.mic`） | ☐ | ☐ |
@@ -76,7 +80,7 @@ adb shell su -c "cat /proc/[0-9]*/mounts 2>/dev/null | grep -cE ' /data/(data|us
 | Firefox 開 `about:support`，看「沙箱」一段 | chroot：Seccomp-BPF 打勾，內容程序的沙箱等級大於 0；proot：和原本一樣（沒有沙箱） | ☐ | ☐ |
 | Firefox 開著時在終端機執行 `tr '\0' '\n' < /proc/$(pgrep -o firefox)/environ \| grep MOZ_FAKE` | chroot 下沒有輸出（logcat 有 `Not passing to the chroot guest: MOZ_FAKE_NO_SANDBOX=1`）。有輸出的話，是映像檔在別處也設了它，請記下來 | ☐ | ☐ |
 
-關掉自動啟動的這幾項改的是兩個後端共用的程式，proot 下也各測一次。
+關掉自動啟動和最高更新率的這幾項改的是兩個後端共用的程式，proot 下也各測一次。
 
 Android 核心通常沒有 SysV 共享記憶體，proot 的 `--sysvipc` 原本會模擬它。chroot 下沒有這個模擬，用 MIT-SHM 的程式可能出錯。遇到黑畫面或閃退時記下是哪個程式，並看 `adb logcat | grep avc` 有沒有 SELinux 拒絕的記錄（特別是 `untrusted_app` 連到 `magisk` 或 `su` 的 `connectto`）。
 
