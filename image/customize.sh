@@ -90,13 +90,16 @@ rm -rf "$TINY_HOME/.local/share/fcitx5/rime"
 
 step "新酷音字庫：補上新版 libchewing-data 多出的讀音（麼 ㄇㄛ˙ 等）"
 dict=/usr/share/libchewing/word.dat
-# 用 dpkg-divert 把 Debian 的版本移開，之後更新 libchewing3-data 也不會蓋掉補過的字庫
-if [ ! -e "$dict.debian" ]; then
-    dpkg-divert --local --divert "$dict.debian" --rename "$dict"
+# 用 dpkg-divert 把 Debian 的版本移開，之後更新 libchewing3-data 也不會蓋掉補過的字庫。
+# 移到別的目錄而且檔名維持 .dat：chewing-cli info 只認 .dat 結尾，libchewing 也不會載入到它
+orig=/usr/share/tc4/libchewing/word.dat
+if [ ! -e "$orig" ]; then
+    mkdir -p "${orig%/*}"
+    dpkg-divert --local --divert "$orig" --rename "$dict"
 fi
-chewing-cli dump "$dict.debian" "$B/word.src"
+chewing-cli dump "$orig" "$B/word.src"
 cat "$B/chewing-extra.src" >>"$B/word.src"
-mapfile -t meta < <(chewing-cli info -j -p "$dict.debian" | python3 -c '
+mapfile -t meta < <(chewing-cli info -j -p "$orig" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)[0]
 for k in ("name", "copyright", "license", "version"):
