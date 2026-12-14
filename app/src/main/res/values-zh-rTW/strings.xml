@@ -85,6 +85,7 @@
     <string name="tc4_settings_auto_launch_title">自動啟動容器</string>
     <string name="tc4_settings_auto_launch_desc">下次啟動容器時生效</string>
     <string name="tc4_settings_auto_launch_gui_title">自動啟動圖形介面</string>
+    <string name="tc4_gui_start_timeout">圖形介面沒有在 15 秒內啟動，請到終端機查看錯誤訊息。</string>
     <string name="tc4_settings_capture_keys_title">攔截系統快捷鍵</string>
     <string name="tc4_settings_capture_keys_desc">把實體鍵盤的 Alt+Tab、Super、Alt+F4 等快捷鍵送進 Linux 桌面，不讓 Android 處理。需要 Android 16 QPR2 或三星裝置。\n在 AVNC 或 Termux:X11 中按 Ctrl+Alt+Shift+Z 可暫停或恢復。</string>
     <string name="tc4_keyboard_capture_on">系統快捷鍵會送進 Linux</string>

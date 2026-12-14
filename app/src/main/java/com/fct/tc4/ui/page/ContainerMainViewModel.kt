@@ -81,6 +81,14 @@ class ContainerMainViewModel(
     @Volatile
     private var chrootLaunched = false
 
+    /** 容器已經開好、終端機是容器裡的 shell，之後才能把圖形介面的指令送進去（維護模式不會變成 true） */
+    @Volatile
+    private var guiReady = false
+
+    /** 「進入圖形介面」正在啟動桌面，連按時不重複送指令 */
+    @Volatile
+    private var guiStarting = false
+
     private lateinit var config: Map<String, Any>
 
     private val _configState = MutableStateFlow<Map<String, Any>?>(null)
@@ -143,6 +151,7 @@ class ContainerMainViewModel(
 
     fun exitContainer() {
         Global.onSessionSignal9 = null // 主动退出，不触发 signal 9 跳转
+        guiReady = false
         killXServer()
         TinyAudio.stop()
         TinyMicrophone.stop()
@@ -194,7 +203,12 @@ class ContainerMainViewModel(
 
     @Suppress("UNCHECKED_CAST")
     fun enterGui() {
-        viewModelScope.launch {
+        // 沒有自動啟動圖形介面時，桌面可能還沒啟動：先照自動啟動的做法啟動它，好了才打開前端。
+        // 容器還沒開好（或是維護模式）時終端機不是容器裡的 shell，維持原本只打開前端的做法
+        val startFirst = !Global.autoLaunchGui && guiReady
+        if (startFirst && guiStarting) return
+        if (startFirst) guiStarting = true
+        val job = viewModelScope.launch {
             val features = config["feature"] as? List<Map<String, Any>> ?: emptyList()
             for (feature in features) {
                 val type = feature["type"] as? String ?: continue
@@ -202,6 +216,7 @@ class ContainerMainViewModel(
                 when (type) {
                     "webview" -> {
                         val link = feature["link"] as? String ?: return@launch
+                        if (startFirst && !startWebViewIfNeeded(feature, link)) continue
                         _navigationEvents.tryEmit(GuiNavigationEvent.OpenWebView(link))
                     }
                     "avnc" -> {
@@ -209,14 +224,17 @@ class ContainerMainViewModel(
                         val adaptToScreenSize = feature["adapt_to_screen_size"] as? Boolean ?: return@launch
                         val scaleRatio = (feature["scale_ratio"] as? Number)?.toDouble() ?: return@launch
                         val useUnixSocket = feature["use_unix_socket"] as? Boolean ?: true
+                        if (startFirst && !startAvncIfNeeded(feature, link, useUnixSocket)) continue
                         _navigationEvents.tryEmit(GuiNavigationEvent.OpenAvnc(link, adaptToScreenSize, scaleRatio, useUnixSocket))
                     }
                     "x11" -> {
+                        if (startFirst && !startX11IfNeeded(feature)) continue
                         _navigationEvents.tryEmit(GuiNavigationEvent.OpenX11)
                     }
                 }
             }
         }
+        if (startFirst) job.invokeOnCompletion { guiStarting = false }
     }
 
     private fun setupEnvironment() {
@@ -292,6 +310,7 @@ class ContainerMainViewModel(
             Global.sendCommand(cmd)
         }
 
+        guiReady = true
         launchEnabledFeature()
     }
 
@@ -373,6 +392,57 @@ class ContainerMainViewModel(
                 }
             }
         }
+    }
+
+    // 沒有自動啟動圖形介面時，[enterGui] 用下面三個先把桌面啟動起來：
+    // 已經在跑（socket 或 port 在）就回傳 true，不重複送指令；否則照 [launchEnabledFeature] 的做法
+    // 送指令並等它好，等不到就提示並回傳 false。設定裡沒有可以判斷的東西時照原本的做法直接打開。
+
+    private suspend fun startWebViewIfNeeded(feature: Map<String, Any>, link: String): Boolean {
+        val port = extractPort(link) ?: return true
+        val command = feature["command"] as? String ?: return true
+        return withContext(Dispatchers.IO) {
+            if (checkTcpPort(port) || checkUdpPort(port)) return@withContext true
+            Log.i(TAG, "webview: port=$port is not open, starting it first")
+            Global.sendCommand(command)
+            waitForPort(port)
+        }.also { if (!it) guiStartTimedOut("webview") }
+    }
+
+    private suspend fun startAvncIfNeeded(feature: Map<String, Any>, link: String, useUnixSocket: Boolean): Boolean {
+        val command = feature["command"] as? String ?: return true
+        val socket = File("${getApplication<Application>().filesDir}/tmp/.tiny.vnc")
+        val port = if (useUnixSocket) null else extractPort(link) ?: return true
+        return withContext(Dispatchers.IO) {
+            val running = if (port == null) socket.exists() else checkTcpPort(port) || checkUdpPort(port)
+            if (running) return@withContext true
+            Log.i(TAG, "avnc: the VNC server is not running, starting it first")
+            Global.sendCommand(command)
+            if (port == null) waitForFile(socket.path) else waitForPort(port)
+        }.also { if (!it) guiStartTimedOut("avnc") }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private suspend fun startX11IfNeeded(feature: Map<String, Any>): Boolean {
+        if (xserverStarted) return true
+        val args = feature["args"] as? List<String> ?: return true
+        val command = feature["command"] as? String ?: return true
+        Log.i(TAG, "x11: the X server is not running, starting it first")
+        launchXServer(args)
+        val display = "${getApplication<Application>().filesDir}/tmp/.X11-unix/X${extractDisplay(args)}"
+        if (!withContext(Dispatchers.IO) { waitForFile(display) }) {
+            // 下次再按時重新啟動，不要留著一個沒起來的 X server
+            killXServer()
+            guiStartTimedOut("x11")
+            return false
+        }
+        Global.sendCommand(command)
+        return true
+    }
+
+    private suspend fun guiStartTimedOut(type: String) {
+        Log.e(TAG, "$type: the desktop did not start in time")
+        showNotice(getApplication<Application>().getString(R.string.tc4_gui_start_timeout))
     }
 
     private fun launchXServer(xserverArgs: List<String>) {
