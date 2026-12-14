@@ -63,6 +63,11 @@ adb shell su -c "cat /proc/[0-9]*/mounts 2>/dev/null | grep -cE ' /data/(data|us
 | 步驟 | 預期結果 | AVNC | X11 |
 |---|---|---|---|
 | 自動啟動圖形介面 | 桌面正常顯示 | ☐ | ☐ |
+| 關掉「自動啟動圖形介面」，容器開好後按選單的「進入圖形介面」 | 終端機出現圖形介面的啟動指令，幾秒後打開前端並顯示桌面；AVNC 不會出現 `No address associated with hostname` | ☐ | ☐ |
+| 同上，啟動中連按兩次「進入圖形介面」 | 指令只送一次：桌面好了之後 `pgrep -c xfce4-session` 是 1（AVNC 另外看 `pgrep -c Xtigervnc` 也是 1） | ☐ | ☐ |
+| 同上，桌面開好後回到 App 再按「進入圖形介面」 | 直接回到同一個桌面，終端機沒有再送指令 | ☐ | ☐ |
+| 同上，容器還在啟動時就按（chroot 等 su 的時候比較容易按到） | 跟以前一樣只打開前端、不送指令；容器開好後再按一次會啟動桌面 | ☐ | ☐ |
+| 同上，在「功能」頁把 AVNC 的指令暫時改成 `true`（按「儲存並退出」，不要送出），再按「進入圖形介面」 | 大約 15 秒後提示「圖形介面沒有在 15 秒內啟動…」，不打開前端；測完改回原本的指令 | ☐ | — |
 | 開啟瀏覽器、檔案管理員、終端機 | 正常開啟，沒有黑畫面或閃退 | ☐ | ☐ |
 | 播放聲音 | 有聲音（`.tiny.audio`） | ☐ | ☐ |
 | 麥克風（有啟用時） | 可以錄音（`.tiny.mic`） | ☐ | ☐ |
@@ -70,6 +75,8 @@ adb shell su -c "cat /proc/[0-9]*/mounts 2>/dev/null | grep -cE ' /data/(data|us
 | GPU 加速（有啟用時） | 和 proot 下相同 | ☐ | ☐ |
 | Firefox 開 `about:support`，看「沙箱」一段 | chroot：Seccomp-BPF 打勾，內容程序的沙箱等級大於 0；proot：和原本一樣（沒有沙箱） | ☐ | ☐ |
 | Firefox 開著時在終端機執行 `tr '\0' '\n' < /proc/$(pgrep -o firefox)/environ \| grep MOZ_FAKE` | chroot 下沒有輸出（logcat 有 `Not passing to the chroot guest: MOZ_FAKE_NO_SANDBOX=1`）。有輸出的話，是映像檔在別處也設了它，請記下來 | ☐ | ☐ |
+
+關掉自動啟動的這幾項改的是兩個後端共用的程式，proot 下也各測一次。
 
 Android 核心通常沒有 SysV 共享記憶體，proot 的 `--sysvipc` 原本會模擬它。chroot 下沒有這個模擬，用 MIT-SHM 的程式可能出錯。遇到黑畫面或閃退時記下是哪個程式，並看 `adb logcat | grep avc` 有沒有 SELinux 拒絕的記錄（特別是 `untrusted_app` 連到 `magisk` 或 `su` 的 `connectto`）。
 
@@ -128,6 +135,7 @@ grep -E 'stop: |another supervisor|previous supervisor|leftover|state belongs' $
 | 設定頁點「root 維護模式」並確認 | 說明變成「下次啟動容器時會開啟 root 終端機」 | ☐ |
 | 再點一次 | 取消預約，說明恢復 | ☐ |
 | 預約後退出並重新啟動容器 | 只開終端機，提示 root 維護模式；`id` 是 uid 0；不啟動桌面 | ☐ |
+| 維護模式中按選單的「進入圖形介面」（自動啟動圖形介面關著） | 不會把桌面的指令送進 root 終端機 | ☐ |
 | 執行 `apt update && apt install -y sl`，再 `exit` | 顯示「正在把檔案擁有者改回 App」，終端機結束 | ☐ |
 | 用 chroot 正常啟動，執行 `/usr/games/sl` | 可以執行；`find / -xdev -user 0 2>/dev/null | head` 沒有結果 | ☐ |
 | 改用 proot 啟動，執行同一個程式並寫入 `~` | 正常 | ☐ |
