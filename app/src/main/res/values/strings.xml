@@ -100,6 +100,8 @@
     <string name="tc4_settings_capture_keys_desc">Send Alt+Tab, Super, Alt+F4 and other shortcuts from a physical keyboard to the Linux desktop instead of Android. Requires Android 16 QPR2 or a Samsung device.\nPress Ctrl+Alt+Shift+Z in AVNC or Termux:X11 to pause or resume.</string>
     <string name="tc4_keyboard_capture_on">System shortcuts are sent to Linux</string>
     <string name="tc4_keyboard_capture_off">Shortcut capture paused. Press Ctrl+Alt+Shift+Z to resume.</string>
+    <string name="tc4_settings_high_refresh_title">Highest Refresh Rate for the Desktop</string>
+    <string name="tc4_settings_high_refresh_desc">While AVNC or Termux:X11 is on screen, ask Android for the display\'s highest refresh rate (for example 120 Hz). Uses more battery.\nHas no effect when the system limits the refresh rate to 60 Hz (for example Samsung\'s Motion smoothness set to Standard). Takes effect the next time the desktop is shown.</string>
     <string name="tc4_settings_backend_title">Container Backend</string>
     <string name="tc4_settings_backend_desc_proot">proot: works on every device.\nTakes effect next time the container starts</string>
     <string name="tc4_settings_backend_desc_chroot">chroot: faster, needs root. Uses proot when root is not available.\nTakes effect next time the container starts</string>

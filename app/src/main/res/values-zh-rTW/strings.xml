@@ -90,6 +90,8 @@
     <string name="tc4_settings_capture_keys_desc">把實體鍵盤的 Alt+Tab、Super、Alt+F4 等快捷鍵送進 Linux 桌面，不讓 Android 處理。需要 Android 16 QPR2 或三星裝置。\n在 AVNC 或 Termux:X11 中按 Ctrl+Alt+Shift+Z 可暫停或恢復。</string>
     <string name="tc4_keyboard_capture_on">系統快捷鍵會送進 Linux</string>
     <string name="tc4_keyboard_capture_off">已暫停攔截系統快捷鍵，再按 Ctrl+Alt+Shift+Z 可恢復</string>
+    <string name="tc4_settings_high_refresh_title">桌面使用最高更新率</string>
+    <string name="tc4_settings_high_refresh_desc">AVNC 或 Termux:X11 在畫面上時，請系統用螢幕支援的最高更新率（例如 120 Hz），比較耗電。\n系統把更新率限制在 60 Hz 時沒有作用（例如三星的「動態流暢度」設為「標準」）。下次顯示桌面時生效。</string>
     <string name="tc4_settings_backend_title">容器後端</string>
     <string name="tc4_settings_backend_desc_proot">proot：所有裝置都能用。\n下次啟動容器時生效</string>
     <string name="tc4_settings_backend_desc_chroot">chroot：比較快，需要 root；沒有 root 時改用 proot。\n下次啟動容器時生效</string>

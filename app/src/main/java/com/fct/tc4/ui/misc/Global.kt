@@ -102,6 +102,11 @@ object Global {
         get() = sharedPrefs.getBoolean("chroot_desktop_root", false)
         set(value) = sharedPrefs.edit { putBoolean("chroot_desktop_root", value) }
 
+    /** AVNC、Termux:X11 開著時請系統用螢幕的最高更新率（[DisplayRefreshCallbacks]）；比較耗電，預設關閉 */
+    var highRefreshRate: Boolean
+        get() = sharedPrefs.getBoolean("high_refresh_rate", false)
+        set(value) = sharedPrefs.edit { putBoolean("high_refresh_rate", value) }
+
     const val BACKEND_PROOT = "proot"
     const val BACKEND_CHROOT = "chroot"
     const val BACKEND_AUTO = "auto"

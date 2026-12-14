@@ -78,6 +78,7 @@ class SettingsViewModel(
             "auto_check_update" -> Global.autoCheckUpdate = newChecked
             "capture_system_keys" -> Global.captureSystemKeys = newChecked
             "chroot_desktop_root" -> Global.chrootDesktopRoot = newChecked
+            "high_refresh_rate" -> Global.highRefreshRate = newChecked
         }
         refresh()
     }
@@ -118,6 +119,12 @@ class SettingsViewModel(
                 titleRes = R.string.tc4_settings_capture_keys_title,
                 descriptionRes = R.string.tc4_settings_capture_keys_desc,
                 isChecked = Global.captureSystemKeys
+            ),
+            SwitchSetting(
+                id = "high_refresh_rate",
+                titleRes = R.string.tc4_settings_high_refresh_title,
+                descriptionRes = R.string.tc4_settings_high_refresh_desc,
+                isChecked = Global.highRefreshRate
             ),
             ActionSetting(
                 id = "container_backend",
