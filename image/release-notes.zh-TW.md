@@ -8,4 +8,4 @@
 - 在檔案管理員雙擊 `.deb` 會開終端機用 `sudo apt install` 安裝
 - APT 來源改成 deb.debian.org；修掉 `_apt` 沙箱警告和 mandb 的權限錯誤
 
-**安裝**：下載 `.tar.zst`，在小小容器選擇它匯入。容器代號是 `xfce-tw`，不會蓋掉原本的 `xfce` 容器。預設帳號 tiny、密碼 tiny（root 也是 tiny）。
+**安裝**：下載 `.tar.zst`，在小小容器選擇它匯入。容器代號是 `xfcetw`，不會蓋掉原本的 `xfce` 容器；已經匯入過 `xfcetw` 的話，匯入時會先刪掉它，記得先備份。預設帳號 tiny、密碼 tiny（root 也是 tiny）。

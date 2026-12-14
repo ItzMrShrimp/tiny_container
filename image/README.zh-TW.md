@@ -20,7 +20,7 @@
 |---|---|---|
 | 語言、時區 | 產生 zh_TW.UTF-8，`/etc/default/locale`；Asia/Taipei；`user-dirs.locale` 寫 zh_TW，登入時不會問要不要改資料夾名稱 | `customize.sh` |
 | 啟動語言 | `/.tiny.yaml` 啟動和匯出指令的 `LANG=zh_CN.UTF-8` 改成 `zh_TW.UTF-8` | `tiny_yaml.py` |
-| 容器代號 | `xfce` 改成 `xfce-tw`，名稱「Debian 13 XFCE 繁體中文」。App 匯入同一個代號時會先刪掉舊容器，換掉才能並存 | `tiny_yaml.py` |
+| 容器代號 | `xfce` 改成 `xfcetw`，名稱「Debian 13 XFCE 繁體中文」。App 匯入同一個代號時會先刪掉舊容器，換掉才能並存；代號只能用英文字母和數字 | `tiny_yaml.py` |
 | 快捷指令 | 名稱和說明用 OpenCC（s2twp）轉成繁體，指令本身不動 | `tiny_yaml.py` |
 | 字型 | 加裝 fonts-noto-cjk；繁體中文優先用 Noto CJK TC | `files/etc/fonts/conf.d/43-tc4-noto-tc.conf` |
 | Firefox | zh-CN 語言包換成 zh-TW | `customize.sh` |

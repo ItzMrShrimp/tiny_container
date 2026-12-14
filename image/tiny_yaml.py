@@ -2,7 +2,8 @@
 # tiny_yaml.py -- This file is part of tiny_container (GPL-3.0-or-later).
 #
 # 把 xfce-zh 映像檔的 /.tiny.yaml 改成繁體中文版：
-#   - code 換成 xfce-tw（App 匯入同一個 code 時會先刪掉舊容器，換掉才能和原本的容器並存）
+#   - code 換成 xfcetw（App 匯入同一個 code 時會先刪掉舊容器，換掉才能和原本的容器並存；
+#     App 的代號只收英文字母和數字，有連字號的話匯入時會被要求改名）
 #   - 啟動、匯出指令和選項裡的 LANG=zh_CN.UTF-8 改成 zh_TW.UTF-8
 #   - 所有 name、description 用 OpenCC（s2twp）轉成繁體；指令本身不動
 #
@@ -13,7 +14,7 @@ import sys
 import opencc
 import yaml
 
-CODE = "xfce-tw"
+CODE = "xfcetw"
 NAME = "Debian 13 XFCE 繁體中文"
 NOTE = "繁體中文、Adwaita 暗色、新酷音輸入法。"
 LANG_FROM = "LANG=zh_CN.UTF-8"
