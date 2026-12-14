@@ -25,7 +25,7 @@ App 端和 root 端的 supervisor 都用這個 tag。supervisor 另外把詳細�
 adb shell su -c "cat /proc/[0-9]*/mounts 2>/dev/null | grep -cE ' /data/(data|user/[0-9]+)/com\.fct\.tc4/'"
 ```
 
-要看用的是哪一種 SELinux 層級和身分，在容器的終端機執行 `id` 和 `cat /proc/self/attr/current`。
+要看用的是哪一種 SELinux 層級和身分，在容器的終端機執行 `id` 和 `cat /proc/self/attr/current`。chroot 下的 domain 是 root 工具的（KernelSU 是 `ksu`，Magisk 應該是 `magisk`，還沒確認），只換成 App 的類別，例如 `u:r:ksu:s0:c1,c257,c512,c768`；不能換成 `untrusted_app`，它不能執行 App 資料夾裡的程式，整個 rootfs 都會跑不起來。
 
 ## 1. 選擇後端
 
@@ -50,7 +50,8 @@ adb shell su -c "cat /proc/[0-9]*/mounts 2>/dev/null | grep -cE ' /data/(data|us
 |---|---|---|
 | `id` | uid 是 App 的 uid，名稱顯示為 tiny；群組含 `aid_inet`（3003） | ☐ |
 | `pwd`、`echo $HOME $PATH $LANG` | 和 proot 下相同（由 `/.tiny.yaml` 的 `env -i` 決定） | ☐ |
-| `ls -l /dev/null /dev/fd /dev/shm` | 都存在；`/dev/shm` 可以寫入 | ☐ |
+| `ls -l /dev/null /dev/fd /dev/stdin /dev/shm` | 都存在；`/dev/shm` 可以寫入；log 沒有 `skip /dev/shm` 或 `missing in the private /dev` | ☐ |
+| `python3 -c 'import multiprocessing as m; m.Lock(); print("ok")'` | 印出 `ok`（要用 `/dev/shm`；之前 chroot 下是 `FileNotFoundError`） | ☐ |
 | `getent hosts deb.debian.org`、`curl -I https://deb.debian.org` | 可以解析和連線 | ☐ |
 | `sudo ls`（沒有開「桌面 root 權限」時） | 顯示「chroot 後端不能使用 sudo」的提示，不會卡住 | ☐ |
 | `echo x >> /etc/passwd` | 失敗（唯讀），rootfs 的 `/etc/passwd` 沒有被改 | ☐ |
@@ -141,7 +142,7 @@ grep -E 'stop: |another supervisor|previous supervisor|leftover|state belongs' $
 | 預約後退出並重新啟動容器 | 只開終端機，提示 root 維護模式；`id` 是 uid 0；不啟動桌面 | ☐ |
 | 維護模式中按選單的「進入圖形介面」（自動啟動圖形介面關著） | 不會把桌面的指令送進 root 終端機 | ☐ |
 | 執行 `apt update && apt install -y sl`，再 `exit` | 顯示「正在把檔案擁有者改回 App」，終端機結束 | ☐ |
-| 用 chroot 正常啟動，執行 `/usr/games/sl` | 可以執行；`find / -xdev -user 0 2>/dev/null | head` 沒有結果 | ☐ |
+| 用 chroot 正常啟動，執行 `/usr/games/sl` | 可以執行；`find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /data -o -path /mnt \) -prune -o -user 0 -print 2>/dev/null \| head` 只有 `/usr/share/fonts/androidm`（Android 字型的唯讀綁定）；開了桌面 root 權限時另外有 `/run/sshd`、`/run/tc4/sshd.pid` | ☐ |
 | 改用 proot 啟動，執行同一個程式並寫入 `~` | 正常 | ☐ |
 | 維護模式中強制停止 App，再用有 root 的狀態啟動 | logcat 有 `Giving … back to the app`，之後正常啟動 | ☐ |
 | 沒有 root 時預約維護模式並啟動 | 提示「root 維護模式需要 root…改為正常啟動」，用原本的後端啟動 | ☐ |
@@ -152,14 +153,14 @@ grep -E 'stop: |another supervisor|previous supervisor|leftover|state belongs' $
 
 | 步驟 | 預期結果 | AVNC | X11 |
 |---|---|---|---|
-| 開啟設定後重新啟動容器 | logcat 有 `with desktop root access`；log 有 `agent: ready`；`ls -l /run/tc4` 有 `request`（p 開頭）、`tc4-root`、`root-terminal`、`root-shell`；`echo $XDG_DATA_DIRS` 結尾是 `/run/tc4/share` | ☐ | ☐ |
+| 開啟設定後重新啟動容器 | logcat 有 `with desktop root access`；log 有 `agent: ready`；`ls -l /run/tc4` 有 `request`（p 開頭）、`tc4-root`、`root-terminal`、`root-shell`；`echo $XDG_DATA_DIRS` 含 `/run/tc4/share`（`startxfce4` 會在最後再補一個 `/usr/share`） | ☐ | ☐ |
 | 桌面的 `id` | 和沒開時一樣：App 的 uid、名稱是 tiny、群組含 `aid_inet` | ☐ | ☐ |
 | 選單的「系統」裡有「Root 終端機」，點它（或執行 `/run/tc4/root-terminal`） | 開出一個終端機視窗；`id` 是 `uid=0(root)`；`echo $HOME` 是 `/root`。失敗時會顯示原因（例如容器裡沒有終端機程式） | ☐ | ☐ |
 | 在 root 終端機輸入中文 | 記下能不能用輸入法（走 XIM）；不行的話貼上可以用 | ☐ | ☐ |
 | 在 root 終端機 `apt update && apt install -y sl` | 成功；`getent passwd tiny` 顯示 rootfs 原本的 uid（1000），這是正常的 | ☐ | ☐ |
 | 還沒裝 openssh-server 時，在桌面的終端機執行 `sudo ls` | 提示容器裡沒有 openssh-server，要到 root 終端機執行 `apt install openssh-server` | ☐ | ☐ |
-| 在 root 終端機 `apt install -y openssh-server` | 成功。Debian 可能順便在 22 port 啟動它自己的 sshd：用 `ss -ltnp` 檢查，有 `0.0.0.0:22` 的話執行 `/etc/init.d/ssh stop`（它會對外開放、可以用密碼登入） | ☐ | ☐ |
-| 重新啟動容器，還沒用 sudo 前：`ss -ltn`、`ls -l ~/.ssh`、`cat /etc/ssh/ssh_known_hosts2` | 2222 已經在聽（log 有 `agent: sshd … listening on 127.0.0.1:2222`）；`~/.ssh` 有 `id_ed25519`、`id_ed25519.pub`，擁有者是 tiny；`ssh_known_hosts2` 有 `[localhost]:2222,…` 開頭的幾行 | ☐ | ☐ |
+| 在 root 終端機 `apt install -y openssh-server` | 成功。Debian 可能順便在 22 port 啟動它自己的 sshd：用 `ss -ltnp` 檢查（容器裡沒有 `ss` 時：`grep -i ':0016 ' /proc/net/tcp` 有 `0A` 狀態的行），有 `0.0.0.0:22` 的話執行 `/etc/init.d/ssh stop`（它會對外開放、可以用密碼登入） | ☐ | ☐ |
+| 重新啟動容器，還沒用 sudo 前：`ss -ltn`（沒有 `ss` 時用 `grep -i ':08AE ' /proc/net/tcp`，2222 是十六進位 08AE）、`ls -l ~/.ssh`、`cat /etc/ssh/ssh_known_hosts2` | 2222 已經在聽（log 有 `agent: sshd … listening on 127.0.0.1:2222`）；`~/.ssh` 有 `id_ed25519`、`id_ed25519.pub`，擁有者是 tiny；`ssh_known_hosts2` 有 `[localhost]:2222,…` 開頭的幾行 | ☐ | ☐ |
 | 桌面的終端機執行 `sudo id` | 馬上印出 `uid=0(root)`，不用等 sshd 啟動 | ☐ | ☐ |
 | `ssh -p 2222 root@localhost` | 不會問要不要信任主機、不用密碼，直接進到 root 的 shell；`exit` 回來 | ☐ | ☐ |
 | `ssh-keygen -t ecdsa -f ~/.ssh/id_ecdsa -N ''`，接著 `ssh -i ~/.ssh/id_ecdsa -p 2222 root@localhost id` | 不用重新啟動容器就能登入 | ☐ | ☐ |
@@ -175,7 +176,7 @@ grep -E 'stop: |another supervisor|previous supervisor|leftover|state belongs' $
 | 開 root 終端機 `touch /opt/rt`，關掉視窗後在桌面 `ls -ln /opt/rt` | 幾秒內擁有者變成 App 的 uid | ☐ | ☐ |
 | `ls -ldn /run/sshd /sdcard` | `/run/sshd` 仍然屬於 0（sshd 需要）；儲存空間沒有被改 | ☐ | ☐ |
 | `sudo -u nobody id` | 提示只支援 root | ☐ | ☐ |
-| `ss -ltn` | 2222 只聽 `127.0.0.1` | ☐ | ☐ |
+| `ss -ltn`（或 `grep -i ':08AE ' /proc/net/tcp`） | 2222 只聽 `127.0.0.1`（`/proc/net/tcp` 裡是 `0100007F:08AE`） | ☐ | ☐ |
 | `sudo` 說 root 帳號被鎖住 | 在 root 終端機執行 `usermod -p '*' root` 後重試（只解除鎖定，不設密碼） | ☐ | ☐ |
 | root 終端機和 `sudo` 用過之後退出容器 | 出現「正在把以 root 建立的檔案改回 App」（sudo 結束時大多已經改過，這裡是補漏）；logcat 有 `Owners after stopping: given back`；`owner-fix` 檔消失；`adb shell su -c "find /data/data/com.fct.tc4/<容器代號> -xdev ! -user <App 的 uid> \| head"` 沒有結果 | ☐ | ☐ |
 | 接著馬上重新進入 | 可能出現「正在等上一次的 chroot 容器停止」，之後正常啟動 | ☐ | ☐ |
@@ -226,5 +227,7 @@ chroot 沒有改到快捷鍵的程式碼，在 chroot 下快速確認 `doc/keybo
 | fix-owner 改回 rootfs、`/tmp`、`/run` 裡 root 建立的檔案（含 sshd 主機金鑰），App 資料目錄以外的目錄不碰 | 通過 |
 | 代理一啟動就開 sshd：桌面金鑰以 App 的身分寫進 `~/.ssh`、主機清單寫進 `ssh_known_hosts2`、主機金鑰改回 App；sshd 拿不到代理的 FIFO；桌面直接 `ssh root@localhost`、`ssh root@127.0.0.1` 不問信任；新加的 ecdsa 金鑰不重新啟動就能用；重新啟動不換金鑰、主機清單不重複；用過 root 才標記擁有者修復，沒用過或關掉設定後不標記 | 通過 |
 | sudo、`root-shell` 結束後馬上改回擁有者：rootfs、`/tmp`、`/run` 裡 root 建立的檔案和被 chown 成 root 的檔案都改回，之後不經 sudo 改得動；`/run/sshd` 留給 root；綁定進容器的儲存空間和 `/data` 不碰；結束碼照樣傳回；沒有留下掛載 | 通過 |
+| 用實機的條件（PATH 是 rootfs 裡不存在的目錄，像 Android 的 `/system/bin`）啟動：`ssh_known_hosts2` 寫得出來、主機金鑰改回 App、桌面直接 `ssh root@localhost` 可以登入（修正前重現出實機的 `cannot write /etc/ssh/ssh_known_hosts2`） | 通過 |
+| `/dev` 像 Android 一樣沒有 `shm`、`fd`、`stdin` 時：這些先放進 overlay 的上層再掛載；`/dev/shm` 綁到 tmp；`multiprocessing.Lock` 可以用 | 通過 |
 
-只有實機能確認的：Android 的 mksh、Magisk 和 KernelSU 的 su（mount namespace 模式、終端機）、`runcon` 切換 SELinux 層級、Android `/dev` 的 overlay、`/proc` 的 hidepid、FUSE 儲存空間、兩個前端的 socket 連線、App 的介面和提示；桌面 root 權限的 FIFO（App 建立的 SELinux 標籤）、root 終端機連到 X 和輸入法、關掉 root 終端機後改回擁有者、Android 上改回擁有者要花多久、Android 上的 sshd（Debian 的 openssh-server、`/proc/net/tcp` 讀不讀得到）。
+只有實機能確認的：Android 的 mksh、Magisk 和 KernelSU 的 su（mount namespace 模式、終端機）、`runcon` 切換 SELinux 層級、Android `/dev` 的 overlay（在掛好的 overlay 裡建目錄為什麼會失敗，原因還沒確認）、`/proc` 的 hidepid、FUSE 儲存空間、兩個前端的 socket 連線、App 的介面和提示；桌面 root 權限的 FIFO（App 建立的 SELinux 標籤）、root 終端機連到 X 和輸入法、關掉 root 終端機後改回擁有者、Android 上改回擁有者要花多久、Android 上的 sshd（Debian 的 openssh-server、`/proc/net/tcp` 讀不讀得到）。

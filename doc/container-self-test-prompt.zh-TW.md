@@ -19,7 +19,7 @@
 以下是設計上應該成立的事，你要自己驗證，不要直接抄進文件。
 
 - 容器由 Android App「小小容器」（套件名 `com.fct.tc4`，使用者自己的 fork）管理，rootfs 是 Debian 13 trixie arm64。
-  - 容器設定在 `/.tiny.yaml`，`code:` 是映像檔代號：`xfce-tw` 是繁體中文改版，`xfce` 是原版。
+  - 容器設定在 `/.tiny.yaml`。`code:` 是匯入時取的代號（只能用英文字母和數字，例如 `xfcetw`）；`name:` 是「Debian 13 XFCE 繁體中文」時是繁體中文改版，不是的話是原版。
 - 容器有兩種後端：
   - **proot**：用 ptrace 攔截系統呼叫。`/proc/self/status` 的 `TracerPid` 不是 0，`id -u` 是 1000。
   - **chroot**：需要 root，跑在真正的 chroot 和私有的 mount namespace 裡。
@@ -35,7 +35,8 @@
 - 已知或可能的限制：
   - chroot 下沒有 SysV IPC 模擬（proot 有）。
   - Android 的 `/proc` 有 hidepid，看不到別的 uid 的程序，包括 root 的 sshd。
-  - SELinux 是 `untrusted_app`，`ss` 和 `/proc/net` 可能被擋。
+  - SELinux：proot 下是 `untrusted_app`；chroot 下是 root 工具的 domain（KernelSU 是 `ksu`），只換成 App 的類別。
+  - 容器裡可能沒有 `ss`，改看 `/proc/net/tcp`。
 
 ## 規則
 
@@ -74,9 +75,9 @@ ls -ld /run/tc4 /run/tc4/tc4-root 2>&1
 - **B1** `pwd; echo "$HOME / $PATH / $LANG / $DISPLAY"`
   - 預期：`HOME=/home/tiny`、`DISPLAY=:6`，`LANG` 和 `/.tiny.yaml` 的 boot_command 一樣
 - **B2** `env | grep -E '^(MOZ_FAKE_NO_SANDBOX|QTWEBENGINE_DISABLE_SANDBOX|ELECTRON_DISABLE_SANDBOX|XDG_DATA_DIRS)='`
-  - 預期：chroot：沒有 `MOZ_FAKE_NO_SANDBOX`，另外兩個有；開了桌面 root 權限時，`XDG_DATA_DIRS` 結尾是 `/run/tc4/share`。proot：三個都有
-- **B3** `ls -ld /dev/null /dev/fd /dev/shm`，在 `/dev/shm` 寫入、讀回再刪掉 `tc4-test`
-  - 預期：都存在；`/dev/shm` 可以寫入
+  - 預期：chroot：沒有 `MOZ_FAKE_NO_SANDBOX`，另外兩個有；開了桌面 root 權限時，`XDG_DATA_DIRS` 含 `/run/tc4/share`（`startxfce4` 會在最後再補 `/usr/share`）。proot：三個都有
+- **B3** `ls -ld /dev/null /dev/fd /dev/stdin /dev/shm`，在 `/dev/shm` 寫入、讀回再刪掉 `tc4-test`；`python3 -c 'import multiprocessing as m; m.Lock(); print("mp-lock ok")'`
+  - 預期：都存在；`/dev/shm` 可以寫入；印出 `mp-lock ok`
 - **B4** `findmnt -n /etc/passwd; findmnt -n /etc/group; test -w /etc/passwd && echo writable || echo not-writable`
   - 預期：chroot：兩個都是唯讀的綁定。**不要真的寫進去**：proot 下它是可寫的，寫了會改壞 rootfs
 - **B5** `getent passwd tiny; getent group aid_inet; id -Gn`
@@ -94,7 +95,7 @@ ls -ld /run/tc4 /run/tc4/tc4-root 2>&1
 - **B11** `ps -eo pid,user,comm | head -40; ps -e | wc -l; ps -o pid,comm -p 1`
   - 預期：只看得到 App uid 的程序；記下 PID 1 看不看得到
 - **B12** `head -2 /proc/stat; cat /proc/loadavg /proc/uptime /proc/version; nproc; free -h; cat /proc/sys/fs/inotify/max_user_watches; findmnt -n /proc/stat`
-  - 預期：記下哪些是 App 放的假檔（有綁定在上面）、哪些是真的
+  - 預期：chroot 下 `/proc` 底下沒有綁定，全部是真的；proot 下有 App 放的假檔。記下實際情況
 - **B13** `ipcmk -M 4096`（成功就用輸出的 id 執行 `ipcrm -m <id>`）
   - 預期：chroot 預期失敗；記下錯誤訊息
 - **B14** `unshare -Ur true; echo $?`；`cat /proc/sys/kernel/yama/ptrace_scope 2>&1`；有 strace 時 `timeout 10 strace -o /dev/null true; echo $?`
@@ -106,7 +107,7 @@ ls -ld /run/tc4 /run/tc4/tc4-root 2>&1
 - **B17** `for c in git python3 node npm gcc g++ make cmake curl wget rsync jq vim nano; do printf '%s: ' $c; command -v $c >/dev/null && ($c --version 2>&1 | head -1) || echo 沒有; done`；`ssh -V`
   - 預期：給 CLAUDE.md 用
 
-### C. 映像檔（只在 `code: xfce-tw` 時做）
+### C. 映像檔（只在 `/.tiny.yaml` 的 `name:` 是「Debian 13 XFCE 繁體中文」時做）
 
 - **C1** `locale; locale -a | grep -i zh_tw; cat /etc/timezone; date`
   - 預期：`zh_TW.UTF-8`、`Asia/Taipei`、時間是 CST
@@ -135,8 +136,8 @@ ls -ld /run/tc4 /run/tc4/tc4-root 2>&1
 
 - **D1** `ls -l /run/tc4/`
   - 預期：有 `request`（`p` 開頭）、`tc4-root`、`root-terminal`、`root-shell`
-- **D2** `ss -ltn 2>&1 | grep -E ':2222|:22 '`；ss 不能用時改用 `timeout 3 bash -c '</dev/tcp/127.0.0.1/2222' && echo 2222-open` 和 `timeout 3 bash -c '</dev/tcp/127.0.0.1/22' && echo 22-open`
-  - 預期：2222 只聽 `127.0.0.1`。如果看到 `0.0.0.0:22` 或 22 port 是開的，報告裡標 ⚠️：那是 Debian 自己的 sshd，對外開放
+- **D2** `ss -ltn 2>&1 | grep -E ':2222|:22 '`；沒有 `ss` 時看 `grep -iE ':(08AE|0016) ' /proc/net/tcp`（2222、22 的十六進位）；兩個都不能用時改用 `timeout 3 bash -c '</dev/tcp/127.0.0.1/2222' && echo 2222-open` 和 `timeout 3 bash -c '</dev/tcp/127.0.0.1/22' && echo 22-open`
+  - 預期：2222 只聽 `127.0.0.1`（`/proc/net/tcp` 裡是 `0100007F:08AE`）。如果看到 `0.0.0.0:22` 或 22 port 是開的，報告裡標 ⚠️：那是 Debian 自己的 sshd，對外開放
 - **D3** `ls -ln ~/.ssh/; ssh-keygen -lf ~/.ssh/id_ed25519.pub; grep -c '^\[localhost\]:2222' /etc/ssh/ssh_known_hosts2; sort /etc/ssh/ssh_known_hosts2 | uniq -d | wc -l`
   - 預期：金鑰存在，擁有者是 App 的 uid；至少 1 行；重複的行是 0
 - **D4** `time timeout 60 sudo id`
@@ -160,7 +161,7 @@ ls -ld /run/tc4 /run/tc4/tc4-root 2>&1
 - **D13** 只在 `~/.ssh/id_ecdsa` 不存在時做：`ssh-keygen -q -t ecdsa -f ~/.ssh/id_ecdsa -N ''`；`timeout 30 ssh -o BatchMode=yes -i ~/.ssh/id_ecdsa -p 2222 root@localhost id`；接著刪除 `~/.ssh/id_ecdsa` 和 `~/.ssh/id_ecdsa.pub`
   - 預期：不用重新啟動容器就能登入
 - **D14** `find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /data -o -path /mnt -o -path /storage -o -path /sdcard -o -path "$HOME/公共" \) -prune -o -user 0 -print 2>/dev/null | head -20`
-  - 預期：只有 `/run/sshd` 和它底下的東西
+  - 預期：只有 `/run/sshd`、`/run/tc4/sshd.pid`（sshd 需要）和 `/usr/share/fonts/androidm`（Android 字型的唯讀綁定）
 
 ### 報告
 
