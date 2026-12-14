@@ -152,10 +152,15 @@ grep -E 'stop: |another supervisor|previous supervisor|leftover|state belongs' $
 | `sudo apt install -y cowsay`，中途按 Ctrl+C | 進度條正常顯示；Ctrl+C 能中斷 | ☐ | ☐ |
 | `echo hi \| sudo tee /root/hi`、`sudo cat /root/hi > /tmp/out && od -c /tmp/out` | 寫入成功；`/tmp/out` 沒有 `\r` | ☐ | ☐ |
 | `sudo -i`、`/run/tc4/root-shell` | 開出 root 的 shell，`exit` 回到 tiny | ☐ | ☐ |
+| `sudo mkdir /opt/t && sudo cp /etc/hostname /opt/t/f`，接著不用 sudo：`echo x >> /opt/t/f && ls -ln /opt/t` | 每次 sudo 結束時終端機短暫顯示「正在把檔案擁有者改回 App」；不用 sudo 的寫入成功，`/opt/t` 和 `f` 的擁有者是 App 的 uid；log 有 `give-back: N file(s) given back to the app` | ☐ | ☐ |
+| `time sudo true` | 記下秒數（大部分花在掃 rootfs 改回擁有者；第一次還要啟動 sshd） | ☐ | ☐ |
+| 快捷指令的 OnlyOffice 或 WPS 安裝 | 成功，不會在 `patchelf`、`cp` 那一步出現 Permission denied | ☐ | ☐ |
+| 開 root 終端機 `touch /opt/rt`，關掉視窗後在桌面 `ls -ln /opt/rt` | 幾秒內擁有者變成 App 的 uid | ☐ | ☐ |
+| `ls -ldn /run/sshd /sdcard` | `/run/sshd` 仍然屬於 0（sshd 需要）；儲存空間沒有被改 | ☐ | ☐ |
 | `sudo -u nobody id` | 提示只支援 root | ☐ | ☐ |
 | `ss -ltn` | 2222 只聽 `127.0.0.1` | ☐ | ☐ |
 | `sudo` 說 root 帳號被鎖住 | 在 root 終端機執行 `usermod -p '*' root` 後重試（只解除鎖定，不設密碼） | ☐ | ☐ |
-| root 終端機和 `sudo` 用過之後退出容器 | 出現「正在把以 root 建立的檔案改回 App」；logcat 有 `Owners after stopping: given back`；`owner-fix` 檔消失；`adb shell su -c "find /data/data/com.fct.tc4/<容器代號> -xdev ! -user <App 的 uid> \| head"` 沒有結果 | ☐ | ☐ |
+| root 終端機和 `sudo` 用過之後退出容器 | 出現「正在把以 root 建立的檔案改回 App」（sudo 結束時大多已經改過，這裡是補漏）；logcat 有 `Owners after stopping: given back`；`owner-fix` 檔消失；`adb shell su -c "find /data/data/com.fct.tc4/<容器代號> -xdev ! -user <App 的 uid> \| head"` 沒有結果 | ☐ | ☐ |
 | 接著馬上重新進入 | 可能出現「正在等上一次的 chroot 容器停止」，之後正常啟動 | ☐ | ☐ |
 | 改用 proot 啟動，執行 `/usr/games/sl`，寫入 `~` | 正常 | ☐ | ☐ |
 | root 終端機開著時直接退出，或強制停止 App 再進入 | root 終端機和 sshd 都被結束；第 4 節的四項檢查都通過；強制停止的情況下次啟動前會補做擁有者修復 | ☐ | ☐ |
@@ -202,5 +207,6 @@ chroot 沒有改到快捷鍵的程式碼，在 chroot 下快速確認 `doc/keybo
 | root 終端機：容器裡沒有終端機程式時回報原因 | 通過 |
 | 停止時結束 root 代理和 sshd；supervisor 被 SIGKILL 後，下一次啟動清掉舊的代理和 sshd | 通過 |
 | fix-owner 改回 rootfs、`/tmp`、`/run` 裡 root 建立的檔案（含 sshd 主機金鑰），App 資料目錄以外的目錄不碰 | 通過 |
+| sudo、`root-shell` 結束後馬上改回擁有者：rootfs、`/tmp`、`/run` 裡 root 建立的檔案和被 chown 成 root 的檔案都改回，之後不經 sudo 改得動；`/run/sshd` 留給 root；綁定進容器的儲存空間和 `/data` 不碰；結束碼照樣傳回；沒有留下掛載 | 通過 |
 
-只有實機能確認的：Android 的 mksh、Magisk 和 KernelSU 的 su（mount namespace 模式、終端機）、`runcon` 切換 SELinux 層級、Android `/dev` 的 overlay、`/proc` 的 hidepid、FUSE 儲存空間、兩個前端的 socket 連線、App 的介面和提示；桌面 root 權限的 FIFO（App 建立的 SELinux 標籤）、root 終端機連到 X 和輸入法、Android 上的 sshd（Debian 的 openssh-server、`/proc/net/tcp` 讀不讀得到）。
+只有實機能確認的：Android 的 mksh、Magisk 和 KernelSU 的 su（mount namespace 模式、終端機）、`runcon` 切換 SELinux 層級、Android `/dev` 的 overlay、`/proc` 的 hidepid、FUSE 儲存空間、兩個前端的 socket 連線、App 的介面和提示；桌面 root 權限的 FIFO（App 建立的 SELinux 標籤）、root 終端機連到 X 和輸入法、關掉 root 終端機後改回擁有者、Android 上改回擁有者要花多久、Android 上的 sshd（Debian 的 openssh-server、`/proc/net/tcp` 讀不讀得到）。
