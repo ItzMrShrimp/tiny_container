@@ -858,6 +858,12 @@ ensure_user_key() {
     rm -f "$AGENT/user_key" "$AGENT/user_key.pub"
 }
 
+# 以 root 在 chroot 裡跑一段 sh（參數同 sh -c）。supervisor 的 PATH 是 Android 的 /system/bin，
+# chroot 裡沒有，不換掉的話 cat、grep、chown 都找不到（2026-12-14 實機：ssh_known_hosts2 沒寫出來）
+root_sh() {
+    "$BB" chroot "$ROOT" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c "$@"
+}
+
 # 桌面的 ssh 認得這個 sshd：/etc/ssh/ssh_known_hosts2（全系統的清單，不動使用者自己的 known_hosts）
 # 裡 [localhost]:port 這幾行換成目前的主機金鑰，其他行留著
 write_known_hosts() {
@@ -867,7 +873,7 @@ write_known_hosts() {
     done <"$AGENT/known_hosts" >"$AGENT/known_hosts.desktop"
     own "$AGENT/known_hosts.desktop"
     # shellcheck disable=SC2016
-    "$BB" chroot "$ROOT" /bin/sh -c 'f=/etc/ssh/ssh_known_hosts2
+    root_sh 'f=/etc/ssh/ssh_known_hosts2
         { grep -v -e "^\[localhost\]:$1[ ,]" "$f" 2>/dev/null; cat /run/tc4/known_hosts.desktop; } >"$f.tc4" &&
             chown -h "$2" "$f.tc4" && chmod 644 "$f.tc4" && mv -f "$f.tc4" "$f"' tc4 "$ROOT_SSH_PORT" "$APP_UID:$APP_GID" ||
         warn "agent: cannot write /etc/ssh/ssh_known_hosts2"
@@ -915,7 +921,7 @@ ensure_sshd() {
     "$BB" chroot "$ROOT" /usr/bin/ssh-keygen -A </dev/null >>"$DIR/sshd.log" 2>&1
     # 新產生的主機金鑰馬上改回 App（sshd 以 root 讀得到），停止時才不用為了它們做擁有者修復
     # shellcheck disable=SC2016
-    "$BB" chroot "$ROOT" /bin/sh -c 'chown -h "$1" /etc/ssh/ssh_host_*' tc4 "$APP_UID:$APP_GID" 2>/dev/null
+    root_sh 'chown -h "$1" /etc/ssh/ssh_host_*' tc4 "$APP_UID:$APP_GID" 2>/dev/null
     if [ ! -s "$AGENT/tc4_root" ] || [ ! -s "$AGENT/tc4_root.pub" ]; then
         rm -f "$AGENT/tc4_root" "$AGENT/tc4_root.pub"
         "$BB" chroot "$ROOT" /usr/bin/ssh-keygen -q -t ed25519 -N '' -C tc4-root -f /run/tc4/tc4_root \
