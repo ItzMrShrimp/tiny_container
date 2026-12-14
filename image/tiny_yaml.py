@@ -6,7 +6,6 @@
 #     App 的代號只收英文字母和數字，有連字號的話匯入時會被要求改名）
 #   - 啟動、匯出指令和選項裡的 LANG=zh_CN.UTF-8 改成 zh_TW.UTF-8
 #   - 綁定到家目錄的 Android 資料夾（/home/tiny/图片 等）改成繁體名稱，和 customize.sh 一樣
-#   - AVNC 的螢幕縮放比改成 1x（原生解析度；字和介面由 customize.sh 的 DPI 192 等設定放大）
 #   - 沒有 DRI3 的「Turnip + Zink 加速」選項加上 LIBGL_KOPPER_DRI2=1（見 ZINK_SW_ENV）
 #   - 所有 name、description 用 OpenCC（s2twp）轉成繁體；指令本身不動
 #
@@ -71,14 +70,6 @@ def main(src, dst):
     data["code"] = CODE
     data["name"] = NAME
     data["description"] = "%s\n%s" % (data.get("description", "").rstrip(), NOTE)
-    avnc = 0
-    for feature in data.get("feature") or []:
-        if isinstance(feature, dict) and feature.get("type") == "avnc":
-            # 倍率是 4 的 scale_ratio 次方，0 就是 1x
-            feature["scale_ratio"] = 0.0
-            avnc += 1
-    if avnc == 0:
-        sys.exit("no avnc feature in %s" % src)
     zink = 0
     for option in options(data):
         env = option.get("env")
