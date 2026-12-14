@@ -1,0 +1,50 @@
+# 建置小小容器的 Debian 13 XFCE 繁體中文映像檔（說明見 image/README.zh-TW.md）。
+# 推送到 debian-image 分支時自動執行，做好的 .tar.zst 放在這個 repo 的 Releases（預先發行版）。
+name: Build the zh-TW Debian image
+
+on:
+  push:
+    branches: [debian-image]
+    paths:
+      - "image/**"
+      - ".github/workflows/build-image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-image
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # 映像檔是 arm64，用 GitHub 的 arm64 機器直接 chroot，不需要 qemu
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install the tools for .tiny.yaml
+        run: python -m pip install pyyaml opencc-python-reimplemented
+
+      - name: Build
+        run: |
+          name="xfce-tw-$(date -u +%Y%m%d)-${GITHUB_RUN_NUMBER}"
+          echo "IMAGE_NAME=$name" >>"$GITHUB_ENV"
+          sudo env PYTHON="$(command -v python)" OUT_NAME="$name" bash image/build.sh "$RUNNER_TEMP/image"
+
+      - name: Publish a pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$IMAGE_NAME" \
+            "$RUNNER_TEMP/image/out/$IMAGE_NAME.tar.zst" \
+            "$RUNNER_TEMP/image/out/$IMAGE_NAME.tar.zst.sha256" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Debian 13 XFCE 繁體中文（$IMAGE_NAME）" \
+            --notes-file image/release-notes.zh-TW.md

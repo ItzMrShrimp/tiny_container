@@ -1,0 +1,38 @@
+#!/bin/sh
+# tc4-install-deb -- 小小容器繁體中文版：在檔案管理員雙擊 .deb 時開一個終端機，用 sudo apt 安裝。
+# proot 下 tiny 本來就能免密碼 sudo；chroot 下要開「桌面 root 權限」並裝好 openssh-server（這個映像檔已經裝好）。
+
+if [ "$1" != --run ]; then
+    [ "$#" -gt 0 ] || exit 0
+    if command -v xfce4-terminal >/dev/null 2>&1; then
+        exec xfce4-terminal --title="安裝套件" -x "$0" --run "$@"
+    fi
+    exec x-terminal-emulator -e "$0" --run "$@"
+fi
+shift
+
+# apt 要用路徑才知道是檔案，相對路徑補成絕對路徑
+n=$#
+while [ "$n" -gt 0 ]; do
+    case "$1" in
+    /*) set -- "$@" "$1" ;;
+    *) set -- "$@" "$PWD/$1" ;;
+    esac
+    shift
+    n=$((n - 1))
+done
+
+printf '安裝 (installing)：\n'
+printf '  %s\n' "$@"
+echo
+sudo apt install -y "$@"
+rc=$?
+echo
+if [ "$rc" = 0 ]; then
+    echo "安裝完成 (done)"
+else
+    echo "安裝失敗，結束碼 $rc (failed)"
+fi
+printf '按 Enter 關閉視窗 (press Enter to close)'
+read -r _
+exit "$rc"

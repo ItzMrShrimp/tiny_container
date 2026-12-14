@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Install Package (root)
+Name[zh_TW]=安裝套件（root）
+Name[zh_CN]=安装软件包（root）
+Comment=Install .deb packages with sudo apt in a terminal
+Comment[zh_TW]=開一個終端機用 sudo apt 安裝 .deb 套件
+Exec=/usr/local/bin/tc4-install-deb %F
+Icon=system-software-install
+Terminal=false
+NoDisplay=true
+MimeType=application/vnd.debian.binary-package;application/x-deb;
+Categories=System;PackageManager;

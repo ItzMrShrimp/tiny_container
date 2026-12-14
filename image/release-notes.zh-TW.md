@@ -1,0 +1,11 @@
+小小容器的 Debian 13 XFCE **繁體中文版**，由 [`image/`](https://github.com/ItzMrShrimp/tiny_container/tree/debian-image/image) 的腳本從 [tiny-computer/images](https://github.com/tiny-computer/images) 的 xfce-zh（`260808`）自動改成。
+
+**和 xfce-zh 不同的地方**
+- 語言 zh_TW.UTF-8、時區 Asia/Taipei、Firefox 繁中語言包、Noto CJK 字型（台灣字形）；快捷指令的名稱和說明轉成繁體
+- Adwaita 暗色（GTK 3、GTK 4、視窗框、圖示），桌布換成夜晚版
+- 輸入法：新酷音取代 rime（拼音），字庫補上 ㄇㄛ˙（麼）等 5 個讀音
+- 預裝 openssh-server（chroot 後端開「桌面 root 權限」後 sudo 就能用），主機金鑰在你的手機上第一次用到時才產生
+- 在檔案管理員雙擊 `.deb` 會開終端機用 `sudo apt install` 安裝
+- APT 來源改成 deb.debian.org；修掉 `_apt` 沙箱警告和 mandb 的權限錯誤
+
+**安裝**：下載 `.tar.zst`，在小小容器選擇它匯入。容器代號是 `xfce-tw`，不會蓋掉原本的 `xfce` 容器。預設帳號 tiny、密碼 tiny（root 也是 tiny）。

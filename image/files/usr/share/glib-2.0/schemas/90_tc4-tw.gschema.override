@@ -1,0 +1,5 @@
+# 小小容器繁體中文版：GTK 4 和 libadwaita 程式也用暗色
+[org.gnome.desktop.interface]
+color-scheme='prefer-dark'
+gtk-theme='Adwaita-dark'
+icon-theme='Adwaita'

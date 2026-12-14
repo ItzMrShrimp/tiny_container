@@ -1,0 +1,2 @@
+// 小小容器：chroot 後端的 rootfs 檔案屬於 App 的 uid，_apt 寫不進下載目錄，改用 root 下載（proot 下沒有差別）
+APT::Sandbox::User "root";
