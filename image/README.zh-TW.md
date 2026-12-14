@@ -22,6 +22,7 @@
 | 啟動語言 | `/.tiny.yaml` 啟動和匯出指令的 `LANG=zh_CN.UTF-8` 改成 `zh_TW.UTF-8` | `tiny_yaml.py` |
 | 容器代號 | `xfce` 改成 `xfcetw`，名稱「Debian 13 XFCE 繁體中文」。App 匯入同一個代號時會先刪掉舊容器，換掉才能並存；代號只能用英文字母和數字 | `tiny_yaml.py` |
 | 快捷指令 | 名稱和說明用 OpenCC（s2twp）轉成繁體，指令本身不動 | `tiny_yaml.py` |
+| 家目錄資料夾 | 下载、文档、音乐、图片、视频改成 xdg-user-dirs 的 zh_TW 名稱：下載、文件、音樂、圖片、影片（`user-dirs.dirs`，以及 `/.tiny.yaml`「常用資料夾掛載」綁定 Android 資料夾的目的地）。已經匯入的容器不受影響 | `customize.sh`、`tiny_yaml.py` |
 | 字型 | 加裝 fonts-noto-cjk；繁體中文優先用 Noto CJK TC | `files/etc/fonts/conf.d/43-tc4-noto-tc.conf` |
 | Firefox | zh-CN 語言包換成 zh-TW | `customize.sh` |
 | 主題 | tiny 的 xsettings 改成 Adwaita-dark、Adwaita 圖示，xfwm4 改成 Default（跟著 GTK 顏色）；GTK 4／libadwaita 用 gsettings 的 `color-scheme=prefer-dark`（系統預設值和 tiny 自己的 dconf 都寫）；桌布換成夜晚版 | `customize.sh`、`files/usr/share/glib-2.0/schemas/90_tc4-tw.gschema.override` |
@@ -35,7 +36,7 @@
 
 ## 沒有改的
 
-- 家目錄的「桌面」「模板」等資料夾名稱，以及 `/.tiny.yaml` 裡綁定的「公共」資料夾。
+- 「桌面」「模板」「公共」「照片」：簡繁相同，名稱不變。
 - 快捷指令的內容（例如安裝軟體用的中國鏡像）。
 - 帳號和密碼：tiny／tiny，root 也是 tiny（和原本的映像檔一樣）。
 

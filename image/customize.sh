@@ -71,9 +71,27 @@ printf 'LANG=zh_TW.UTF-8\nLANGUAGE=zh_TW:zh\n' >/etc/default/locale
 ln -sf /usr/share/zoneinfo/Asia/Taipei /etc/localtime
 echo Asia/Taipei >/etc/timezone
 printf 'tzdata tzdata/Areas select Asia\ntzdata tzdata/Zones/Asia select Taipei\n' | debconf-set-selections
-# 不要在登入時問要不要把「桌面」「模板」等資料夾改成新語言的名稱
+# 不要在登入時問要不要把「桌面」「模板」等資料夾改成新語言的名稱（下一步自己改）
 echo zh_TW >"$TINY_HOME/.config/user-dirs.locale"
 chown "$OWNER" "$TINY_HOME/.config/user-dirs.locale"
+
+step "家目錄的資料夾改成繁體名稱"
+# 名稱照 xdg-user-dirs 的 zh_TW 翻譯（桌面、模板、公共簡繁相同）。/.tiny.yaml 把 Android 的資料夾
+# 綁定到這些名稱，tiny_yaml.py 也改成一樣的；映像檔裡大多不存在，啟動時才建立
+dirs=$TINY_HOME/.config/user-dirs.dirs
+for pair in 下载:下載 文档:文件 音乐:音樂 图片:圖片 视频:影片; do
+    from=${pair%%:*}
+    to=${pair#*:}
+    if [ -d "$TINY_HOME/$from" ] && [ ! -e "$TINY_HOME/$to" ]; then
+        mv "$TINY_HOME/$from" "$TINY_HOME/$to"
+    fi
+    if [ -f "$dirs" ]; then
+        sed -i "s|^\(XDG_[A-Z]*_DIR=\"\\\$HOME/\)$from\"|\1$to\"|" "$dirs"
+    fi
+done
+if [ -f "$dirs" ]; then
+    grep '^XDG_' "$dirs"
+fi
 
 step "安裝新酷音、openssh-server、Firefox 繁中語言包、Noto CJK 字型"
 apt-get install -y --no-install-recommends \
@@ -192,6 +210,7 @@ check python3 "$B/check_chewing.py"
 check grep -q '^DefaultIM=chewing' "$TINY_HOME/.config/fcitx5/profile"
 check sh -c '! ls /etc/ssh/ssh_host_* >/dev/null 2>&1'
 check test -x /usr/local/bin/tc4-install-deb
+check sh -c '! grep -E "下载|文档|音乐|图片|视频" "$1"' sh "$TINY_HOME/.config/user-dirs.dirs"
 echo "fc-match zh-tw: $(LANG=zh_TW.UTF-8 fc-match 'sans-serif:lang=zh-tw')"
 echo "fc-match en:    $(LANG=zh_TW.UTF-8 fc-match 'sans-serif:lang=en')"
 [ "$fail" = 0 ]

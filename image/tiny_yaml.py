@@ -5,6 +5,7 @@
 #   - code 換成 xfcetw（App 匯入同一個 code 時會先刪掉舊容器，換掉才能和原本的容器並存；
 #     App 的代號只收英文字母和數字，有連字號的話匯入時會被要求改名）
 #   - 啟動、匯出指令和選項裡的 LANG=zh_CN.UTF-8 改成 zh_TW.UTF-8
+#   - 綁定到家目錄的 Android 資料夾（/home/tiny/图片 等）改成繁體名稱，和 customize.sh 一樣
 #   - 所有 name、description 用 OpenCC（s2twp）轉成繁體；指令本身不動
 #
 # 用法：tiny_yaml.py 輸入 輸出
@@ -20,6 +21,8 @@ NOTE = "繁體中文、Adwaita 暗色、新酷音輸入法。"
 LANG_FROM = "LANG=zh_CN.UTF-8"
 LANG_TO = "LANG=zh_TW.UTF-8"
 TEXT_KEYS = ("name", "description")
+# xdg-user-dirs 的 zh_TW 翻譯；桌面、模板、公共和 DCIM 用的照片簡繁相同
+HOME_DIRS = {"下载": "下載", "文档": "文件", "音乐": "音樂", "图片": "圖片", "视频": "影片"}
 
 conv = opencc.OpenCC("s2twp")
 
@@ -32,7 +35,10 @@ def fix(value, key=None):
     if isinstance(value, str):
         if key in TEXT_KEYS:
             return conv.convert(value)
-        return value.replace(LANG_FROM, LANG_TO)
+        value = value.replace(LANG_FROM, LANG_TO)
+        for old, new in HOME_DIRS.items():
+            value = value.replace("/home/tiny/" + old, "/home/tiny/" + new)
+        return value
     return value
 
 
@@ -53,8 +59,9 @@ def main(src, dst):
         sys.exit("boot_command has no %s" % LANG_FROM)
     with open(dst, "w", encoding="utf-8") as f:
         yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False, width=1 << 20)
-    print("code: %s, name: %s, LANG replaced: %d, text converted: %s" % (
-        CODE, NAME, old.count(LANG_FROM), "yes" if old != yaml.safe_dump(data, allow_unicode=True) else "no"))
+    print("code: %s, name: %s, LANG replaced: %d, home folders renamed: %d, text converted: %s" % (
+        CODE, NAME, old.count(LANG_FROM), sum(old.count("/home/tiny/" + k) for k in HOME_DIRS),
+        "yes" if old != yaml.safe_dump(data, allow_unicode=True) else "no"))
 
 
 if __name__ == "__main__":

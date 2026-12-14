@@ -7,5 +7,6 @@
 - 預裝 openssh-server（chroot 後端開「桌面 root 權限」後 sudo 就能用），主機金鑰在你的手機上第一次用到時才產生
 - 在檔案管理員雙擊 `.deb` 會開終端機用 `sudo apt install` 安裝
 - APT 來源改成 deb.debian.org；修掉 `_apt` 沙箱警告和 mandb 的權限錯誤
+- 家目錄的下載、文件、音樂、圖片、影片資料夾用繁體名稱（Android 的對應資料夾也綁定到這些名稱）
 
 **安裝**：下載 `.tar.zst`，在小小容器選擇它匯入。容器代號是 `xfcetw`，不會蓋掉原本的 `xfce` 容器；已經匯入過 `xfcetw` 的話，匯入時會先刪掉它，記得先備份。預設帳號 tiny、密碼 tiny（root 也是 tiny）。
