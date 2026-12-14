@@ -7,6 +7,7 @@
 # root-terminal 由 App 的 root 代理直接開；root-shell 和 sudo 經由代理啟動的 root sshd
 # （只聽 127.0.0.1、只收 /run/tc4 裡的金鑰），所以要先在 root 終端機裡裝 openssh-server。
 # 已經是 root 時（例如在 root 終端機裡）直接執行指令。
+# sudo、root-shell 結束後請 root 代理把 root 建立的檔案馬上改回 App，後面不經 sudo 的步驟才改得動（和 proot 一樣）。
 
 AGENT=/run/tc4
 
@@ -55,6 +56,15 @@ ask() {
     IFS= read -r answer <"$reply"
     rm -f "$reply"
     [ "$answer" = ok ]
+}
+
+# root 建立的檔案改回 App；$1 是名稱（錯誤訊息用）
+give_back() {
+    [ ! -t 2 ] || printf '%s' "[$1] 正在把檔案擁有者改回 App (giving files back to the app)..." >&2
+    ask giveback 600
+    ok=$?
+    [ ! -t 2 ] || printf '\r\033[K' >&2
+    [ "$ok" = 0 ] || say "$1: ${answer#error: }"
 }
 
 # 給遠端 shell 用的單引號字串
@@ -110,12 +120,17 @@ as_root() {
     # 輸出導到檔案或管線時不配 pty，否則換行會變成 \r\n
     tty=-T
     if [ -t 0 ] && [ -t 1 ]; then tty=-t; fi
-    exec ssh -F /dev/null -q "$tty" -p "${port:-2222}" -i "$AGENT/tc4_root" \
+    # Ctrl+C 只結束 root 那邊的指令，這裡還要把檔案改回 App
+    trap ':' INT
+    ssh -F /dev/null -q "$tty" -p "${port:-2222}" -i "$AGENT/tc4_root" \
         -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR \
         -o UserKnownHostsFile="$AGENT/known_hosts" -o GlobalKnownHostsFile=/dev/null \
         -o HostKeyAlias=tc4-root -o StrictHostKeyChecking=yes -o CheckHostIP=no -o UpdateHostKeys=no \
         -o "SendEnv=LANG LC_*" \
         root@127.0.0.1 -- "$remote"
+    status=$?
+    give_back "$name"
+    exit "$status"
 }
 
 sudo_usage() {

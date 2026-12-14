@@ -28,7 +28,8 @@
 #
 # 開啟「桌面 root 權限」時，inner 階段另外啟動 root 代理（agent 階段），處理桌面送來的要求：
 #   agent/request    FIFO，只有 App 的 uid 寫得進去；容器裡是 /run/tc4/request
-#                    一行一個要求：「terminal <編號> DISPLAY=… LANG=… XMODIFIERS=…」或「sshd <編號>」
+#                    一行一個要求：「terminal <編號> DISPLAY=… LANG=… XMODIFIERS=…」、「sshd <編號>」
+#                    或「giveback <編號>」（sudo 結束後把 root 建立的檔案改回 App）
 #   agent/reply.<編號>  回覆：ok 或 error: …
 #   agent/tc4-root   容器裡的 sudo、/run/tc4/root-terminal、/run/tc4/root-shell（App 放的）
 #   agent/tc4_root   root sshd 的用戶端金鑰（只給桌面的 sudo、root-shell 用）
@@ -243,7 +244,7 @@ EOF
     esac
     [ "$(readlink -f "$a3" 2>/dev/null)" = "$REAL_DIR" ] || return 1
     case "$a4" in
-    start | level | inner | agent) printf '%s\n' "$a4" ;;
+    start | level | inner | agent | give-back) printf '%s\n' "$a4" ;;
     *) return 1 ;;
     esac
 }
@@ -653,6 +654,29 @@ unbind_mapped() {
     done 4<"$DIR/mounts"
 }
 
+# 把 root 建立的檔案改回 App（give-back 階段，在新的私有 namespace 裡執行）
+give_back() {
+    if "$BB" unshare -m -- "$SYS_SH" "$DIR/supervisor.sh" "$DIR" give-back </dev/null >/dev/null 2>&1; then
+        MSG=ok
+    else
+        MSG="error: cannot give files back to the app, see $DIR/log"
+    fi
+}
+
+# give-back 階段用：把 $1 不遞迴地綁定到 $view（看不到底下的其他掛載），改回不屬於 App 的檔案。
+# $2 是要留給 root 的相對路徑（sshd 的 privsep 目錄必須屬於 root）
+give_back_tree() {
+    local src="$1" keep="$2" n
+    if ! "$BB" mount --bind "$src" "$view" 2>/dev/null; then
+        warn "give-back: cannot bind $src"
+        return 1
+    fi
+    n=$(find "$view" -xdev -path "$view/$keep" -prune -o \
+        \( ! -user "$APP_UID" -o ! -group "$APP_GID" \) -print -exec chown -h "$APP_UID:$APP_GID" {} + 2>/dev/null | wc -l)
+    count=$((count + n))
+    "$BB" umount "$view" 2>/dev/null || "$BB" umount -l "$view" 2>/dev/null || warn "give-back: cannot unmount $view"
+}
+
 mark_owner_fix() {
     [ -e "$DIR/owner-fix" ] && return 0
     : >"$DIR/owner-fix" && own "$DIR/owner-fix"
@@ -686,7 +710,7 @@ exec "$t"'
 
 # 以 root 在 chroot 裡開一個終端機視窗，顯示在桌面上。DISPLAY、LANG、XMODIFIERS 由桌面帶過來，檢查格式才用
 open_terminal() {
-    local kv value display='' lang=C.UTF-8 xmod='' t found=''
+    local kv value display='' lang=C.UTF-8 xmod='' t found='' start
     for kv; do
         value=${kv#*=}
         case "$kv" in
@@ -732,6 +756,14 @@ open_terminal() {
     sleep 1
     if [ -d "/proc/$t" ]; then
         MSG=ok
+        # 關掉 root 終端機後，把它建立的檔案改回 App
+        start=$(start_time "$t")
+        (
+            while is_alive "$t" "$start"; do
+                sleep 2
+            done
+            give_back
+        ) </dev/null >/dev/null 2>&1 &
     else
         MSG="error: the terminal exited: $(tail -n 1 "$DIR/agent.log" 2>/dev/null)"
         warn "agent: root terminal $t exited"
@@ -856,6 +888,7 @@ handle_request() {
     case "$word" in
     terminal) open_terminal "$@" ;;
     sshd) ensure_sshd ;;
+    giveback) give_back ;;
     *) MSG="error: unknown request $word" ;;
     esac
     reply "$nonce" "$MSG"
@@ -976,6 +1009,37 @@ fix-owner)
     exit 0
     ;;
 
+give-back)
+    # 桌面 root 權限：sudo 結束或 root 終端機關掉後，由 root 代理在新的私有 namespace 裡執行，
+    # 把 root 建立的檔案馬上改回 App。之後不經 sudo 的步驟（例如修改剛裝好的檔案）才改得動，和 proot 一樣。
+    # rootfs 和 FIX_EXTRA 各自不遞迴地綁定到 view，只看得到它們自己的檔案，碰不到掛進容器的 /data、儲存空間。
+    [ "$(id -u)" = 0 ] || exit 1
+    ROOT=$(readlink -f "$ROOT")
+    check_root_dir || exit 1
+    "$BB" mount --make-rprivate / || exit 1
+    data_dir=$(readlink -f "$DIR/../../..")
+    view=$DIR/give-back.$$
+    mkdir -p "$view" || exit 1
+    count=0
+    give_back_tree "$ROOT" run/sshd || exit 1
+    old_ifs=$IFS
+    IFS=:
+    set -f
+    for extra in $FIX_EXTRA; do
+        IFS=$old_ifs
+        real=$(readlink -f "$extra" 2>/dev/null) || continue
+        case "$real/" in
+        "$data_dir"/?*) give_back_tree "$real" sshd ;;
+        *) warn "give-back: $extra is outside $data_dir, skipped" ;;
+        esac
+    done
+    IFS=$old_ifs
+    set +f
+    rmdir "$view" 2>/dev/null
+    log "give-back: $count file(s) given back to the app"
+    exit 0
+    ;;
+
 agent)
     # 第四階段（桌面 root 權限）：在 instance 的 namespace 底下再開一個私有的，卸掉 passwd、group、sudo 的替身，
     # 讓 root 看到 rootfs 原本的帳號（apt 新增系統使用者時要改得到 /etc/passwd）；桌面看到的仍是對應過的檔案。
@@ -1023,7 +1087,7 @@ stop)
     ;;
 
 *)
-    echo "usage: sh supervisor.sh DIR start PID | fix-owner | stop [PID START] | agent PID" >&2
+    echo "usage: sh supervisor.sh DIR start PID | fix-owner | stop [PID START] | agent PID | give-back" >&2
     exit 2
     ;;
 esac
