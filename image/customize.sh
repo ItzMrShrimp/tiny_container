@@ -163,6 +163,11 @@ sed -i -e 's/\(name="ThemeName" type="string" value="\)[^"]*"/\1Adwaita-dark"/' 
 sed -i 's/\(name="theme" type="string" value="\)[^"]*"/\1Default"/' "$XFCONF/xfwm4.xml"
 grep -E 'name="(ThemeName|IconThemeName)"' "$XFCONF/xsettings.xml"
 grep -E 'name="theme"' "$XFCONF/xfwm4.xml"
+# 選單按鈕的 distributor-logo-debian 只有 Fluent 圖示主題有，Adwaita 沒有，會顯示成缺圖示；
+# 改成直接指定 desktop-base 的 Debian 標誌
+DEBIAN_LOGO=/usr/share/icons/desktop-base/scalable/emblems/emblem-debian.svg
+sed -i "s|\(name=\"button-icon\" type=\"string\" value=\"\)distributor-logo-debian\"|\1$DEBIAN_LOGO\"|" "$XFCONF/xfce4-panel.xml"
+grep -E 'name="button-icon"' "$XFCONF/xfce4-panel.xml"
 # 桌布換成夜晚的版本
 if [ -f "$XFCONF/xfce4-desktop.xml" ] && [ -f "$TINY_HOME/.local/share/backgrounds/Fluent-building-night.png" ]; then
     sed -i 's/Fluent-building-day\.png/Fluent-building-night.png/g' "$XFCONF/xfce4-desktop.xml"
@@ -194,6 +199,16 @@ sed -i 's/\(<property name="size" type="uint" value="\)32"/\164"/' "$XFCONF/xfce
 grep -E 'name="(DPI|CursorThemeSize)"' "$XFCONF/xsettings.xml"
 grep -E 'name="theme"' "$XFCONF/xfwm4.xml"
 grep -E 'name="size"' "$XFCONF/xfce4-panel.xml"
+# 視窗按鈕用「面板高度 ÷ max-button-size（GTK 樣式屬性，預設 32）」決定排幾排，64 會疊成兩排。
+# XfceTasklist 沒有自己的 CSS 名稱，選擇器要用 widget（寫型別名稱選不到）
+GTK_CSS=$TINY_HOME/.config/gtk-3.0/gtk.css
+mkdir -p "${GTK_CSS%/*}"
+grep -qs 'XfceTasklist-max-button-size' "$GTK_CSS" || cat >> "$GTK_CSS" <<'EOF'
+/* tc4：面板高度 64 時，視窗按鈕維持一排 */
+widget { -XfceTasklist-max-button-size: 64; }
+EOF
+chown "$OWNER" "${GTK_CSS%/*}" "$GTK_CSS"
+cat "$GTK_CSS"
 
 step "openssh-server：不要把建置時產生的主機金鑰帶進映像檔"
 # 每台手機第一次用到時（chroot 的 root sshd 或 Debian 自己的 sshd）各自產生
@@ -229,6 +244,9 @@ check grep -q '<property name="CursorThemeSize" type="int" value="48"/>' "$XFCON
 check grep -q 'name="theme" type="string" value="Default-xhdpi"' "$XFCONF/xfwm4.xml"
 check test -f /usr/share/themes/Default-xhdpi/xfwm4/themerc
 check grep -q '<property name="size" type="uint" value="64"/>' "$XFCONF/xfce4-panel.xml"
+check grep -q 'widget { -XfceTasklist-max-button-size: 64; }' "$GTK_CSS"
+check test -f "$DEBIAN_LOGO"
+check grep -q "name=\"button-icon\" type=\"string\" value=\"$DEBIAN_LOGO\"" "$XFCONF/xfce4-panel.xml"
 echo "fc-match zh-tw: $(LANG=zh_TW.UTF-8 fc-match 'sans-serif:lang=zh-tw')"
 echo "fc-match en:    $(LANG=zh_TW.UTF-8 fc-match 'sans-serif:lang=en')"
 [ "$fail" = 0 ]
