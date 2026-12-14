@@ -136,7 +136,7 @@ grep -E 'stop: |another supervisor|previous supervisor|leftover|state belongs' $
 
 ## 7. 桌面 root 權限
 
-設定頁的「桌面 root 權限（chroot）」預設關閉，開啟後下次啟動容器生效（只在 chroot 的一般模式）。supervisor 另外在私有的 namespace 裡跑一個 root 代理，桌面透過 `/run/tc4/request`（只有 App 的 uid 寫得進去）請它做事：開 root 終端機視窗，或啟動只聽 `127.0.0.1:2222`、只收 `/run/tc4` 裡金鑰的 root sshd（`sudo` 和 `/run/tc4/root-shell` 經由它執行）。記錄在狀態目錄的 `log`（`agent:` 開頭）、`agent.log`（root 終端機的輸出）和 `sshd.log`。
+設定頁的「桌面 root 權限（chroot）」預設關閉，開啟後下次啟動容器生效（只在 chroot 的一般模式）。supervisor 另外在私有的 namespace 裡跑一個 root 代理，桌面透過 `/run/tc4/request`（只有 App 的 uid 寫得進去）請它做事：開 root 終端機視窗，或確認只聽 `127.0.0.1:2222`、只收金鑰的 root sshd 在跑（`sudo` 和 `/run/tc4/root-shell` 經由它執行）。容器裡有 openssh-server 時，代理一啟動就開 sshd，沒有 `~/.ssh/id_ed25519` 時替桌面產生一把，並把主機金鑰寫進 `/etc/ssh/ssh_known_hosts2`。記錄在狀態目錄的 `log`（`agent:` 開頭）、`agent.log`（root 終端機的輸出）和 `sshd.log`。
 
 | 步驟 | 預期結果 | AVNC | X11 |
 |---|---|---|---|
@@ -147,7 +147,12 @@ grep -E 'stop: |another supervisor|previous supervisor|leftover|state belongs' $
 | 在 root 終端機 `apt update && apt install -y sl` | 成功；`getent passwd tiny` 顯示 rootfs 原本的 uid（1000），這是正常的 | ☐ | ☐ |
 | 還沒裝 openssh-server 時，在桌面的終端機執行 `sudo ls` | 提示容器裡沒有 openssh-server，要到 root 終端機執行 `apt install openssh-server` | ☐ | ☐ |
 | 在 root 終端機 `apt install -y openssh-server` | 成功。Debian 可能順便在 22 port 啟動它自己的 sshd：用 `ss -ltnp` 檢查，有 `0.0.0.0:22` 的話執行 `/etc/init.d/ssh stop`（它會對外開放、可以用密碼登入） | ☐ | ☐ |
-| 桌面的終端機執行 `sudo id` | 第一次等幾秒（log 有 `agent: sshd … listening on 127.0.0.1:2222`），印出 `uid=0(root)`；第二次馬上回應，log 沒有再啟動 sshd | ☐ | ☐ |
+| 重新啟動容器，還沒用 sudo 前：`ss -ltn`、`ls -l ~/.ssh`、`cat /etc/ssh/ssh_known_hosts2` | 2222 已經在聽（log 有 `agent: sshd … listening on 127.0.0.1:2222`）；`~/.ssh` 有 `id_ed25519`、`id_ed25519.pub`，擁有者是 tiny；`ssh_known_hosts2` 有 `[localhost]:2222,…` 開頭的幾行 | ☐ | ☐ |
+| 桌面的終端機執行 `sudo id` | 馬上印出 `uid=0(root)`，不用等 sshd 啟動 | ☐ | ☐ |
+| `ssh -p 2222 root@localhost` | 不會問要不要信任主機、不用密碼，直接進到 root 的 shell；`exit` 回來 | ☐ | ☐ |
+| `ssh-keygen -t ecdsa -f ~/.ssh/id_ecdsa -N ''`，接著 `ssh -i ~/.ssh/id_ecdsa -p 2222 root@localhost id` | 不用重新啟動容器就能登入 | ☐ | ☐ |
+| 再重新啟動一次 | `~/.ssh/id_ed25519` 沒有被換掉（`ssh-keygen -lf ~/.ssh/id_ed25519.pub` 一樣）；`ssh_known_hosts2` 沒有重複的行 | ☐ | ☐ |
+| 進入後完全沒用 root（沒開 root 終端機、沒 sudo、沒 ssh root）就退出 | 不會出現「正在把以 root 建立的檔案改回 App」 | ☐ | ☐ |
 | `cd /tmp && sudo pwd`、`sudo sh -c 'exit 3'; echo $?` | 印出 `/tmp`；結束碼是 3 | ☐ | ☐ |
 | `sudo apt install -y cowsay`，中途按 Ctrl+C | 進度條正常顯示；Ctrl+C 能中斷 | ☐ | ☐ |
 | `echo hi \| sudo tee /root/hi`、`sudo cat /root/hi > /tmp/out && od -c /tmp/out` | 寫入成功；`/tmp/out` 沒有 `\r` | ☐ | ☐ |
@@ -207,6 +212,7 @@ chroot 沒有改到快捷鍵的程式碼，在 chroot 下快速確認 `doc/keybo
 | root 終端機：容器裡沒有終端機程式時回報原因 | 通過 |
 | 停止時結束 root 代理和 sshd；supervisor 被 SIGKILL 後，下一次啟動清掉舊的代理和 sshd | 通過 |
 | fix-owner 改回 rootfs、`/tmp`、`/run` 裡 root 建立的檔案（含 sshd 主機金鑰），App 資料目錄以外的目錄不碰 | 通過 |
+| 代理一啟動就開 sshd：桌面金鑰以 App 的身分寫進 `~/.ssh`、主機清單寫進 `ssh_known_hosts2`、主機金鑰改回 App；sshd 拿不到代理的 FIFO；桌面直接 `ssh root@localhost`、`ssh root@127.0.0.1` 不問信任；新加的 ecdsa 金鑰不重新啟動就能用；重新啟動不換金鑰、主機清單不重複；用過 root 才標記擁有者修復，沒用過或關掉設定後不標記 | 通過 |
 | sudo、`root-shell` 結束後馬上改回擁有者：rootfs、`/tmp`、`/run` 裡 root 建立的檔案和被 chown 成 root 的檔案都改回，之後不經 sudo 改得動；`/run/sshd` 留給 root；綁定進容器的儲存空間和 `/data` 不碰；結束碼照樣傳回；沒有留下掛載 | 通過 |
 
 只有實機能確認的：Android 的 mksh、Magisk 和 KernelSU 的 su（mount namespace 模式、終端機）、`runcon` 切換 SELinux 層級、Android `/dev` 的 overlay、`/proc` 的 hidepid、FUSE 儲存空間、兩個前端的 socket 連線、App 的介面和提示；桌面 root 權限的 FIFO（App 建立的 SELinux 標籤）、root 終端機連到 X 和輸入法、關掉 root 終端機後改回擁有者、Android 上改回擁有者要花多久、Android 上的 sshd（Debian 的 openssh-server、`/proc/net/tcp` 讀不讀得到）。
