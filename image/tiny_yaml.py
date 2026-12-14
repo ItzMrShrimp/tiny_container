@@ -6,7 +6,7 @@
 #     App 的代號只收英文字母和數字，有連字號的話匯入時會被要求改名）
 #   - 啟動、匯出指令和選項裡的 LANG=zh_CN.UTF-8 改成 zh_TW.UTF-8
 #   - 綁定到家目錄的 Android 資料夾（/home/tiny/图片 等）改成繁體名稱，和 customize.sh 一樣
-#   - 沒有 DRI3 的「Turnip + Zink 加速」選項加上 LIBGL_KOPPER_DRI2=1（見 ZINK_SW_ENV）
+#   - 沒有 DRI3 的「Turnip + Zink 加速」選項加上 LIBGL_KOPPER_DRI2=1 和 MOZ_WEBRENDER=1（見 ZINK_SW_ENV）
 #   - 「高解析度支援」選項連游標和 fcitx5 的選字視窗也放大（見 HIDPI_ENV）
 #   - 所有 name、description 用 OpenCC（s2twp）轉成繁體；指令本身不動
 #
@@ -30,6 +30,10 @@ HOME_DIRS = {"下载": "下載", "文档": "文件", "音乐": "音樂", "图片
 # OpenGL 程式全部打不開；LIBGL_KOPPER_DRI2=1 跳過這個檢查（2026-12-14 實機驗證）
 ZINK_SW_ENV = ("MESA_LOADER_DRIVER_OVERRIDE=zink", "MESA_VK_WSI_DEBUG=sw")
 KOPPER_DRI2 = "LIBGL_KOPPER_DRI2=1"
+# 加了 LIBGL_KOPPER_DRI2 以後，Mesa 的 EGL 把自己回報成軟體裝置（EGL_MESA_device_software），
+# Firefox 啟動時的 glxtest 因此判定沒有 GPU，畫面改用 CPU 合成（WebRender (Software)），影片大量掉幀。
+# MOZ_WEBRENDER=1 強制硬體 WebRender，效果和 about:config 的 gfx.webrender.all 一樣（2026-12-14 實機驗證）
+FORCE_WEBRENDER = "MOZ_WEBRENDER=1"
 # 「高解析度支援」選項（env 有 GDK_SCALE=2）只放大 GTK 和 Qt。游標由 libXcursor 決定大小，
 # XCURSOR_SIZE 比 X 資源優先；fcitx5 的選字視窗自己畫，字的大小只看 X 資源的 Xft.dpi。
 # 不改 Xft.dpi 是因為 xsettings 沒設 DPI 時 GTK 也會讀它，GTK 會變成四倍大（本機 GTK 3.24 測過）；
@@ -82,8 +86,7 @@ def main(src, dst):
     for option in options(data):
         env = option.get("env")
         if isinstance(env, list) and all(e in env for e in ZINK_SW_ENV):
-            if KOPPER_DRI2 not in env:
-                env.append(KOPPER_DRI2)
+            env.extend(e for e in (KOPPER_DRI2, FORCE_WEBRENDER) if e not in env)
             zink += 1
     if zink == 0:
         sys.exit("no Turnip + Zink option without DRI3 in %s" % src)

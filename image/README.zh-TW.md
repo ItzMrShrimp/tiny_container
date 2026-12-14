@@ -27,7 +27,7 @@
 | Firefox | zh-CN 語言包換成 zh-TW | `customize.sh` |
 | 主題 | tiny 的 xsettings 改成 Adwaita-dark、Adwaita 圖示，xfwm4 改成 Default（跟著 GTK 顏色）；GTK 4／libadwaita 用 gsettings 的 `color-scheme=prefer-dark`（系統預設值和 tiny 自己的 dconf 都寫）；桌布換成夜晚版；應用程式選單按鈕原本的 `distributor-logo-debian` 只有 Fluent 圖示主題有，改成直接指定 desktop-base 的 Debian 標誌 | `customize.sh`、`files/usr/share/glib-2.0/schemas/90_tc4-tw.gschema.override` |
 | 高解析度 | 「高解析度支援」選項原本只放大 GTK 和 Qt（`GDK_SCALE=2`、`QT_FONT_DPI=192`），另外加上 `XCURSOR_SIZE=48`（游標）和 `FCITX_CONFIG_DIRS`：fcitx5 多讀一份字型兩倍大的 `classicui.conf`，選字視窗和切換輸入法的提示跟著放大。沒有改 `Xft.dpi`，因為 xsettings 沒設 DPI 時 GTK 也會讀它，會放大成四倍。已經匯入的容器要自己在選項的環境變數加上這兩行，並放一份同樣的 `classicui.conf` | `tiny_yaml.py`、`files/usr/share/tc4/hidpi/fcitx5/conf/classicui.conf` |
-| 圖形加速 | 「Turnip + Zink 加速」（沒有 DRI3，給 AVNC 用）加上 `LIBGL_KOPPER_DRI2=1`。映像檔的 Mesa 指定 zink 時要求 X server 的 DRI3 和 Present 都是 1.2 以上，Xtigervnc 不符合，原本開了這個選項 OpenGL 程式會全部打不開。已經匯入的容器要自己在選項的環境變數加上這一行 | `tiny_yaml.py` |
+| 圖形加速 | 「Turnip + Zink 加速」（沒有 DRI3，給 AVNC 用）加上 `LIBGL_KOPPER_DRI2=1`。映像檔的 Mesa 指定 zink 時要求 X server 的 DRI3 和 Present 都是 1.2 以上，Xtigervnc 不符合，原本開了這個選項 OpenGL 程式會全部打不開。加了以後 EGL 會把自己回報成軟體裝置，Firefox 因此改用 CPU 合成畫面、影片大量掉幀，所以再加上 `MOZ_WEBRENDER=1` 強制硬體 WebRender。已經匯入的容器要自己在選項的環境變數加上這兩行 | `tiny_yaml.py` |
 | 輸入法 | 移除 fcitx5-rime 和 rime、libime 的資料，裝 fcitx5-chewing，tiny 的 fcitx5 預設新酷音 | `customize.sh` |
 | ㄇㄛ˙ | Debian trixie 的 libchewing 0.9.1 字庫沒有「麼 ㄇㄛ˙」，打 ㄇㄛ 再按 ˙ 注音會整個消失。用 `chewing-cli` 匯出字庫，補上新版 libchewing-data 多出的 5 個讀音（`chewing-extra.src`）後重建；用 `dpkg-divert` 保護，之後更新套件不會被蓋掉 | `customize.sh`、`chewing-extra.src`、`check_chewing.py` |
 | sudo | 預裝 openssh-server，chroot 後端開「桌面 root 權限」後 sudo 就能用（proot 本來就能免密碼 sudo）。刪掉建置時產生的主機金鑰，每台手機各自產生；Debian 自己的 sshd 只聽本機、不收密碼 | `customize.sh`、`files/etc/ssh/sshd_config.d/tc4.conf` |
