@@ -215,6 +215,7 @@ check python3 "$B/check_chewing.py"
 check grep -q '^DefaultIM=chewing' "$TINY_HOME/.config/fcitx5/profile"
 check sh -c '! ls /etc/ssh/ssh_host_* >/dev/null 2>&1'
 check test -x /usr/local/bin/tc4-install-deb
+check grep -q '^Font="Sans 20"' /usr/share/tc4/hidpi/fcitx5/conf/classicui.conf
 check sh -c '! grep -E "下载|文档|音乐|图片|视频" "$1"' sh "$TINY_HOME/.config/user-dirs.dirs"
 check test -f "$DEBIAN_LOGO"
 check grep -q "name=\"button-icon\" type=\"string\" value=\"$DEBIAN_LOGO\"" "$XFCONF/xfce4-panel.xml"

@@ -4,6 +4,7 @@
 - 語言 zh_TW.UTF-8、時區 Asia/Taipei、Firefox 繁中語言包、Noto CJK 字型（台灣字形）；快捷指令的名稱和說明轉成繁體
 - Adwaita 暗色（GTK 3、GTK 4、視窗框、圖示），桌布換成夜晚版
 - 應用程式選單按鈕顯示 Debian 標誌（原本是缺圖示）
+- 開「高解析度支援」時，游標和新酷音的選字視窗也會一起放大
 - 修好「圖形加速」的「Turnip + Zink 加速」在 AVNC 下 OpenGL 程式全部打不開的問題（加上 `LIBGL_KOPPER_DRI2=1`）
 - 輸入法：新酷音取代 rime（拼音），字庫補上 ㄇㄛ˙（麼）等 5 個讀音
 - 預裝 openssh-server（chroot 後端開「桌面 root 權限」後 sudo 就能用），主機金鑰在你的手機上第一次用到時才產生

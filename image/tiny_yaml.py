@@ -7,6 +7,7 @@
 #   - 啟動、匯出指令和選項裡的 LANG=zh_CN.UTF-8 改成 zh_TW.UTF-8
 #   - 綁定到家目錄的 Android 資料夾（/home/tiny/图片 等）改成繁體名稱，和 customize.sh 一樣
 #   - 沒有 DRI3 的「Turnip + Zink 加速」選項加上 LIBGL_KOPPER_DRI2=1（見 ZINK_SW_ENV）
+#   - 「高解析度支援」選項連游標和 fcitx5 的選字視窗也放大（見 HIDPI_ENV）
 #   - 所有 name、description 用 OpenCC（s2twp）轉成繁體；指令本身不動
 #
 # 用法：tiny_yaml.py 輸入 輸出
@@ -29,6 +30,13 @@ HOME_DIRS = {"下载": "下載", "文档": "文件", "音乐": "音樂", "图片
 # OpenGL 程式全部打不開；LIBGL_KOPPER_DRI2=1 跳過這個檢查（2026-12-14 實機驗證）
 ZINK_SW_ENV = ("MESA_LOADER_DRIVER_OVERRIDE=zink", "MESA_VK_WSI_DEBUG=sw")
 KOPPER_DRI2 = "LIBGL_KOPPER_DRI2=1"
+# 「高解析度支援」選項（env 有 GDK_SCALE=2）只放大 GTK 和 Qt。游標由 libXcursor 決定大小，
+# XCURSOR_SIZE 比 X 資源優先；fcitx5 的選字視窗自己畫，字的大小只看 X 資源的 Xft.dpi。
+# 不改 Xft.dpi 是因為 xsettings 沒設 DPI 時 GTK 也會讀它，GTK 會變成四倍大（本機 GTK 3.24 測過）；
+# 改用 fcitx5 自己的 FCITX_CONFIG_DIRS 多讀一份字型兩倍大的 classicui.conf（files/usr/share/tc4/hidpi）
+HIDPI_MARK = "GDK_SCALE=2"
+HIDPI_ENV = ("XCURSOR_SIZE=48", "FCITX_CONFIG_DIRS=/usr/share/tc4/hidpi/fcitx5:/etc/xdg/fcitx5")
+HIDPI_NOTE = "游標和輸入法的選字視窗也會一起放大。"
 
 conv = opencc.OpenCC("s2twp")
 
@@ -79,6 +87,17 @@ def main(src, dst):
             zink += 1
     if zink == 0:
         sys.exit("no Turnip + Zink option without DRI3 in %s" % src)
+    hidpi = 0
+    for option in options(data):
+        env = option.get("env")
+        if isinstance(env, list) and HIDPI_MARK in env:
+            env.extend(e for e in HIDPI_ENV if e not in env)
+            note = option.get("description", "").rstrip()
+            if HIDPI_NOTE not in note:
+                option["description"] = "%s\n%s\n" % (note, HIDPI_NOTE)
+            hidpi += 1
+    if hidpi == 0:
+        sys.exit("no high resolution option (%s) in %s" % (HIDPI_MARK, src))
     preview = data.get("preview")
     if isinstance(preview, str):
         data["preview"] = preview.replace("Fluent-building-day.png", "Fluent-building-night.png")
@@ -86,8 +105,8 @@ def main(src, dst):
         sys.exit("boot_command has no %s" % LANG_FROM)
     with open(dst, "w", encoding="utf-8") as f:
         yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False, width=1 << 20)
-    print("code: %s, name: %s, LANG replaced: %d, home folders renamed: %d, zink options: %d, text converted: %s" % (
-        CODE, NAME, old.count(LANG_FROM), sum(old.count("/home/tiny/" + k) for k in HOME_DIRS), zink,
+    print("code: %s, name: %s, LANG replaced: %d, home folders renamed: %d, zink options: %d, high resolution options: %d, text converted: %s" % (
+        CODE, NAME, old.count(LANG_FROM), sum(old.count("/home/tiny/" + k) for k in HOME_DIRS), zink, hidpi,
         "yes" if old != yaml.safe_dump(data, allow_unicode=True) else "no"))
 
 
