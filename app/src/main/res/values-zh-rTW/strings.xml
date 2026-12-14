@@ -120,7 +120,7 @@
     <string name="tc4_maintenance_scheduled">退出容器後重新啟動，就會進入維護模式。</string>
     <string name="tc4_chroot_maintenance_no_root">root 維護模式需要 root，但無法使用 su，改為正常啟動。</string>
     <string name="tc4_settings_desktop_root_title">桌面 root 權限（chroot）</string>
-    <string name="tc4_settings_desktop_root_desc">可以從容器的桌面開 root 終端機（選單的「Root 終端機」或 /run/tc4/root-terminal）。在裡面裝好 openssh-server 後，任何終端機裡的 sudo 和 /run/tc4/root-shell 也能用。\n注意：開啟後容器裡任何程式都能取得這台裝置的 root。\n下次啟動容器時生效</string>
+    <string name="tc4_settings_desktop_root_desc">可以從容器的桌面開 root 終端機（選單的「Root 終端機」或 /run/tc4/root-terminal）。容器裡裝好 openssh-server 後，每次啟動容器都會在 127.0.0.1:2222 開 root 的 sshd，並在 ~/.ssh 產生金鑰，任何終端機裡的 sudo、/run/tc4/root-shell 和 ssh -p 2222 root@localhost 都能用。\n注意：開啟後容器裡任何程式都能取得這台裝置的 root。\n下次啟動容器時生效</string>
     <string name="tc4_chroot_fixing_owner">正在把以 root 建立的檔案改回 App……</string>
     <string name="tc4_chroot_owner_fix_pending">容器裡可能還有檔案的擁有者是 root，下次有 root 時會改回 App。</string>
     <string name="tc4_settings_legacy_proot_title">使用舊版proot</string>

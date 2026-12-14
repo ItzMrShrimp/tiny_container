@@ -33,6 +33,8 @@
 #   agent/reply.<編號>  回覆：ok 或 error: …
 #   agent/tc4-root   容器裡的 sudo、/run/tc4/root-terminal、/run/tc4/root-shell（App 放的）
 #   agent/tc4_root   root sshd 的用戶端金鑰（只給桌面的 sudo、root-shell 用）
+# 容器裡有 openssh-server 時，代理一啟動就在 127.0.0.1 開 root 的 sshd，沒有 ~/.ssh/id_ed25519 時替桌面產生一把，
+# 並把主機金鑰寫進 /etc/ssh/ssh_known_hosts2，桌面可以直接 ssh -p <port> root@localhost
 #
 # 狀態目錄裡由 App 準備的檔案：
 #   config.sh  ROOT、MODE、APP_UID 等設定
@@ -551,6 +553,7 @@ cleanup() {
     trap '' HUP INT TERM QUIT
     trap - EXIT
     kill_namespace
+    consume_logins
     unmount_all
     set_state "stopped $$ $MY_START"
     log "stopped"
@@ -771,6 +774,17 @@ open_terminal() {
 }
 
 write_sshd_config() {
+    local keys=/run/tc4/authorized_keys name
+    # 桌面自己的公鑰每次連線都直接讀，新增金鑰不用重新啟動容器（StrictModes no，屬於 App 的 uid 也可以）。
+    # sshd 的設定以空白分隔、% 會被展開，家目錄含這些字元時就不加
+    case "$GUEST_HOME" in
+    /*[!A-Za-z0-9._/-]* | '' | [!/]*) ;;
+    *)
+        for name in id_ed25519 id_ecdsa id_rsa id_ed25519_sk id_ecdsa_sk; do
+            keys="$keys $GUEST_HOME/.ssh/$name.pub"
+        done
+        ;;
+    esac
     cat >"$AGENT/sshd_config" <<EOF
 # 小小容器 chroot 後端的 root sshd，由 supervisor.sh 產生，每次啟動都會覆寫
 Port $ROOT_SSH_PORT
@@ -778,7 +792,7 @@ ListenAddress 127.0.0.1
 PermitRootLogin prohibit-password
 AllowUsers root
 PubkeyAuthentication yes
-AuthorizedKeysFile /run/tc4/authorized_keys
+AuthorizedKeysFile $keys
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 UsePAM no
@@ -802,8 +816,77 @@ sshd_alive() {
     [ -f "$DIR/sshd.pid" ] && read -r pid start <"$DIR/sshd.pid" && is_alive "$pid" "$start"
 }
 
+# 以 App 的身分在 chroot 裡執行（root 代理的 namespace 看不到對應過的 passwd，所以不能用需要帳號名稱的程式）
+as_app() {
+    if [ -x "$ROOT/usr/bin/setpriv" ]; then
+        set -- /usr/bin/setpriv "--reuid=$APP_UID" "--regid=$APP_GID" --clear-groups "$@"
+    elif [ -x "$ROOT/usr/sbin/chroot" ]; then
+        set -- /usr/sbin/chroot "--userspec=$APP_UID:$APP_GID" / "$@"
+    else
+        return 1
+    fi
+    "$BB" chroot "$ROOT" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin \
+        "HOME=$GUEST_HOME" "USER=$GUEST_USER" "LOGNAME=$GUEST_USER" "$@"
+}
+
+# 桌面的 ~/.ssh/id_ed25519：沒有才產生。ssh-keygen 要查得到自己的帳號，所以由 root 產生在 /run/tc4，
+# 再以 App 的身分複製過去（不會跟著桌面放的符號連結以 root 寫到別處）
+ensure_user_key() {
+    [ -n "$GUEST_HOME" ] || return 0
+    # shellcheck disable=SC2016
+    as_app /bin/sh -c '[ ! -e "$HOME/.ssh/id_ed25519" ] && [ ! -L "$HOME/.ssh/id_ed25519" ]' || return 0
+    rm -f "$AGENT/user_key" "$AGENT/user_key.pub"
+    if ! "$BB" chroot "$ROOT" /usr/bin/ssh-keygen -q -t ed25519 -N '' -C "$GUEST_USER@tiny-container" \
+        -f /run/tc4/user_key </dev/null >>"$DIR/sshd.log" 2>&1; then
+        warn "agent: cannot create a key for $GUEST_HOME/.ssh"
+        return 0
+    fi
+    own "$AGENT/user_key" "$AGENT/user_key.pub"
+    # shellcheck disable=SC2016
+    if as_app /bin/sh -c 'set -e
+        umask 077
+        mkdir -p "$HOME/.ssh"
+        cp /run/tc4/user_key "$HOME/.ssh/.id_ed25519.tc4"
+        cp /run/tc4/user_key.pub "$HOME/.ssh/.id_ed25519.pub.tc4"
+        chmod 644 "$HOME/.ssh/.id_ed25519.pub.tc4"
+        mv -f "$HOME/.ssh/.id_ed25519.pub.tc4" "$HOME/.ssh/id_ed25519.pub"
+        mv -f "$HOME/.ssh/.id_ed25519.tc4" "$HOME/.ssh/id_ed25519"'; then
+        log "agent: created $GUEST_HOME/.ssh/id_ed25519"
+    else
+        warn "agent: cannot write $GUEST_HOME/.ssh/id_ed25519"
+    fi
+    rm -f "$AGENT/user_key" "$AGENT/user_key.pub"
+}
+
+# 桌面的 ssh 認得這個 sshd：/etc/ssh/ssh_known_hosts2（全系統的清單，不動使用者自己的 known_hosts）
+# 裡 [localhost]:port 這幾行換成目前的主機金鑰，其他行留著
+write_known_hosts() {
+    local hosts="[localhost]:$ROOT_SSH_PORT,[127.0.0.1]:$ROOT_SSH_PORT,[::1]:$ROOT_SSH_PORT"
+    while read -r _ type data; do
+        printf '%s %s %s\n' "$hosts" "$type" "$data"
+    done <"$AGENT/known_hosts" >"$AGENT/known_hosts.desktop"
+    own "$AGENT/known_hosts.desktop"
+    # shellcheck disable=SC2016
+    "$BB" chroot "$ROOT" /bin/sh -c 'f=/etc/ssh/ssh_known_hosts2
+        { grep -v -e "^\[localhost\]:$1[ ,]" "$f" 2>/dev/null; cat /run/tc4/known_hosts.desktop; } >"$f.tc4" &&
+            chown -h "$2" "$f.tc4" && chmod 644 "$f.tc4" && mv -f "$f.tc4" "$f"' tc4 "$ROOT_SSH_PORT" "$APP_UID:$APP_GID" ||
+        warn "agent: cannot write /etc/ssh/ssh_known_hosts2"
+    rm -f "$AGENT/known_hosts.desktop"
+}
+
+# 有人以 root 登入過 sshd（sudo、root-shell 或桌面自己 ssh 進來）時，停止後要把擁有者改回 App。
+# 看過的記錄換成 sshd.log.1，下次停止（或關掉桌面 root 權限之後）不會再算一次
+consume_logins() {
+    [ -f "$DIR/sshd.log" ] || return 0
+    if grep -q 'Accepted [a-z-]* for root ' "$DIR/sshd.log" 2>/dev/null; then
+        mark_owner_fix
+    fi
+    mv -f "$DIR/sshd.log" "$DIR/sshd.log.1"
+    return 0
+}
+
 # 啟動 root 的 sshd（只聽 127.0.0.1、只收金鑰），桌面的 sudo 和 root-shell 經由它以 root 執行。
-# 第一次有人要用時才啟動；金鑰放在 agent/，主機金鑰寫進 agent/known_hosts 讓用戶端核對
+# 容器啟動時（root 代理一開始）就啟動；金鑰放在 agent/，主機金鑰寫進 agent/known_hosts 讓用戶端核對
 ensure_sshd() {
     local pid i key type data root_pw
     case "$ROOT_SSH_PORT" in
@@ -828,19 +911,18 @@ ensure_sshd() {
         return 0
         ;;
     esac
-    mark_owner_fix
     rm -f "$AGENT/known_hosts" "$AGENT/ssh-port"
     "$BB" chroot "$ROOT" /usr/bin/ssh-keygen -A </dev/null >>"$DIR/sshd.log" 2>&1
+    # 新產生的主機金鑰馬上改回 App（sshd 以 root 讀得到），停止時才不用為了它們做擁有者修復
+    # shellcheck disable=SC2016
+    "$BB" chroot "$ROOT" /bin/sh -c 'chown -h "$1" /etc/ssh/ssh_host_*' tc4 "$APP_UID:$APP_GID" 2>/dev/null
     if [ ! -s "$AGENT/tc4_root" ] || [ ! -s "$AGENT/tc4_root.pub" ]; then
         rm -f "$AGENT/tc4_root" "$AGENT/tc4_root.pub"
         "$BB" chroot "$ROOT" /usr/bin/ssh-keygen -q -t ed25519 -N '' -C tc4-root -f /run/tc4/tc4_root \
             </dev/null >>"$DIR/sshd.log" 2>&1
         own "$AGENT/tc4_root" "$AGENT/tc4_root.pub"
     fi
-    {
-        cat "$AGENT/tc4_root.pub"
-        cat "$ROOT$GUEST_HOME"/.ssh/id_*.pub 2>/dev/null
-    } >"$AGENT/authorized_keys"
+    cat "$AGENT/tc4_root.pub" >"$AGENT/authorized_keys"
     own "$AGENT/authorized_keys"
     write_sshd_config
     mkdir -p "$ROOT/run/sshd" && chown 0:0 "$ROOT/run/sshd" && chmod 755 "$ROOT/run/sshd"
@@ -864,6 +946,7 @@ ensure_sshd() {
     done >"$AGENT/known_hosts.tmp"
     own "$AGENT/known_hosts.tmp" && mv -f "$AGENT/known_hosts.tmp" "$AGENT/known_hosts"
     printf '%s\n' "$ROOT_SSH_PORT" >"$AGENT/ssh-port" && own "$AGENT/ssh-port"
+    write_known_hosts
     log "agent: sshd $pid listening on 127.0.0.1:$ROOT_SSH_PORT"
     MSG=ok
 }
@@ -1050,11 +1133,20 @@ agent)
     # 不設 trap：停止時的 SIGTERM 要能直接結束卡在打開 FIFO 的 shell
     unbind_mapped
     rm -f "$AGENT/known_hosts" "$AGENT/ssh-port" "$AGENT"/reply.*
+    # 以讀寫打開 FIFO：桌面送要求時不會因為代理還在啟動 sshd 而卡住，也不會讀到 EOF
+    exec 5<>"$AGENT/request" || exit 1
+    # 上一次沒有正常停止時，從它的記錄補上擁有者修復的標記
+    consume_logins
     log "agent: ready"
-    while [ -p "$AGENT/request" ] && kill -0 "$PARENT" 2>/dev/null; do
-        while IFS= read -r line; do
-            handle_request "$line"
-        done <"$AGENT/request"
+    # 代理開的程式（sshd、root 終端機）不要拿到 FIFO（5<&-）
+    if [ -x "$ROOT/usr/sbin/sshd" ]; then
+        MSG=
+        ensure_sshd 5<&-
+        [ "$MSG" = ok ] || warn "agent: cannot start sshd: ${MSG#error: }"
+        ensure_user_key 5<&-
+    fi
+    while kill -0 "$PARENT" 2>/dev/null && IFS= read -r line <&5; do
+        handle_request "$line" 5<&-
     done
     log "agent: exiting"
     exit 0
@@ -1081,6 +1173,7 @@ stop)
         fi
     fi
     stop_leftovers 300
+    consume_logins
     mark_stopped
     log "stop: done"
     exit 0
