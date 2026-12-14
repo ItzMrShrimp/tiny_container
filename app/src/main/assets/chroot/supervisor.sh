@@ -391,21 +391,32 @@ check_inside() {
     inside_root "$real"
 }
 
+# Android 的 /dev 沒有、容器需要的東西，在掛上 overlay 之前先放進上層（tmpfs）。
+# 不能等掛好才從 overlay 建：Android 上在掛好的 overlay 裡建目錄會失敗
+# （2026-12-14 實機：skip /dev/shm: cannot create the mount point）
+dev_upper() {
+    local upper="$1" name to
+    for name in fd:/proc/self/fd stdin:/proc/self/fd/0 stdout:/proc/self/fd/1 stderr:/proc/self/fd/2; do
+        to=${name#*:}
+        name=${name%%:*}
+        [ -e "/dev/$name" ] || [ -L "/dev/$name" ] || ln -s "$to" "$upper/$name"
+    done
+    [ -e /dev/shm ] || mkdir -m 1777 "$upper/shm"
+    return 0
+}
+
 mount_dev() {
-    local host="$1" up="$DIR/devfs" name to
+    local host="$1" up="$DIR/devfs" name
     [ -d "$host" ] || make_dirs "$host" || fail mount "cannot create /dev"
     mkdir -p "$up"
     if "$BB" mount -t tmpfs -o mode=755 tc4dev "$up" 2>/dev/null &&
-        mkdir -p "$up/upper" "$up/work" &&
+        mkdir -p "$up/upper" "$up/work" && dev_upper "$up/upper" &&
         "$BB" mount -t overlay tc4dev -o "lowerdir=/dev,upperdir=$up/upper,workdir=$up/work" "$host" 2>/dev/null; then
         DEV_MODE=overlay
         # 寫入只會進到 tmpfs 的上層，不會動到 Android 的 /dev
-        for name in fd:/proc/self/fd stdin:/proc/self/fd/0 stdout:/proc/self/fd/1 stderr:/proc/self/fd/2; do
-            to=${name#*:}
-            name=${name%%:*}
-            [ -e "$host/$name" ] || [ -L "$host/$name" ] || ln -s "$to" "$host/$name"
+        for name in shm fd stdin stdout stderr; do
+            [ -e "$host/$name" ] || [ -L "$host/$name" ] || warn "/dev/$name is missing in the private /dev"
         done
-        [ -e "$host/shm" ] || mkdir -m 1777 "$host/shm"
         log "/dev: overlay"
     else
         warn "overlay /dev failed, binding /dev directly"
