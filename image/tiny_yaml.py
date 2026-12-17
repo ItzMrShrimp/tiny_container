@@ -7,6 +7,7 @@
 #   - 啟動、匯出指令和選項裡的 LANG=zh_CN.UTF-8 改成 zh_TW.UTF-8
 #   - 綁定到家目錄的 Android 資料夾（/home/tiny/图片 等）改成繁體名稱，和 customize.sh 一樣
 #   - 沒有 DRI3 的「Turnip + Zink 加速」選項加上 LIBGL_KOPPER_DRI2=1 和 MOZ_WEBRENDER=1（見 ZINK_SW_ENV）
+#   - 「啟用 DRI3 的 Turnip + Zink 加速」選項加上 MOZ_WEBRENDER=1（見 FORCE_WEBRENDER）
 #   - 「高解析度支援」選項連游標和 fcitx5 的選字視窗也放大（見 HIDPI_ENV）
 #   - 所有 name、description 用 OpenCC（s2twp）轉成繁體；指令本身不動
 #
@@ -32,7 +33,10 @@ ZINK_SW_ENV = ("MESA_LOADER_DRIVER_OVERRIDE=zink", "MESA_VK_WSI_DEBUG=sw")
 KOPPER_DRI2 = "LIBGL_KOPPER_DRI2=1"
 # 加了 LIBGL_KOPPER_DRI2 以後，Mesa 的 EGL 把自己回報成軟體裝置（EGL_MESA_device_software），
 # Firefox 啟動時的 glxtest 因此判定沒有 GPU，畫面改用 CPU 合成（WebRender (Software)），影片大量掉幀。
-# MOZ_WEBRENDER=1 強制硬體 WebRender，效果和 about:config 的 gfx.webrender.all 一樣（2026-12-14 實機驗證）
+# MOZ_WEBRENDER=1 強制硬體 WebRender，效果和 about:config 的 gfx.webrender.all 一樣（2026-12-14 實機驗證）。
+# 有 DRI3 的 Zink 選項（給 Termux:X11 用）也一樣：Termux:X11 的 DRI3 給不出裝置（Mesa 印出
+# "DRI3 error: Could not get DRI3 device"），EGL 雖然還是在 Turnip 上算圖，glxtest 卻記成
+# MESA_ACCELERATED FALSE，所以只加 MOZ_WEBRENDER=1，不加 LIBGL_KOPPER_DRI2（2026-12-17 實機驗證）
 FORCE_WEBRENDER = "MOZ_WEBRENDER=1"
 # 「高解析度支援」選項（env 有 GDK_SCALE=2）只放大 GTK 和 Qt。游標由 libXcursor 決定大小，
 # XCURSOR_SIZE 比 X 資源優先；fcitx5 的選字視窗自己畫，字的大小只看 X 資源的 Xft.dpi。
@@ -82,14 +86,22 @@ def main(src, dst):
     data["code"] = CODE
     data["name"] = NAME
     data["description"] = "%s\n%s" % (data.get("description", "").rstrip(), NOTE)
-    zink = 0
+    zink = zink_dri3 = 0
     for option in options(data):
         env = option.get("env")
-        if isinstance(env, list) and all(e in env for e in ZINK_SW_ENV):
+        if not isinstance(env, list) or ZINK_SW_ENV[0] not in env:
+            continue
+        if ZINK_SW_ENV[1] in env:
             env.extend(e for e in (KOPPER_DRI2, FORCE_WEBRENDER) if e not in env)
             zink += 1
+        else:
+            if FORCE_WEBRENDER not in env:
+                env.append(FORCE_WEBRENDER)
+            zink_dri3 += 1
     if zink == 0:
         sys.exit("no Turnip + Zink option without DRI3 in %s" % src)
+    if zink_dri3 == 0:
+        sys.exit("no Turnip + Zink option with DRI3 in %s" % src)
     hidpi = 0
     for option in options(data):
         env = option.get("env")
@@ -108,8 +120,8 @@ def main(src, dst):
         sys.exit("boot_command has no %s" % LANG_FROM)
     with open(dst, "w", encoding="utf-8") as f:
         yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False, width=1 << 20)
-    print("code: %s, name: %s, LANG replaced: %d, home folders renamed: %d, zink options: %d, high resolution options: %d, text converted: %s" % (
-        CODE, NAME, old.count(LANG_FROM), sum(old.count("/home/tiny/" + k) for k in HOME_DIRS), zink, hidpi,
+    print("code: %s, name: %s, LANG replaced: %d, home folders renamed: %d, zink options: %d, zink DRI3 options: %d, high resolution options: %d, text converted: %s" % (
+        CODE, NAME, old.count(LANG_FROM), sum(old.count("/home/tiny/" + k) for k in HOME_DIRS), zink, zink_dri3, hidpi,
         "yes" if old != yaml.safe_dump(data, allow_unicode=True) else "no"))
 
 
