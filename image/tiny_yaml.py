@@ -9,6 +9,7 @@
 #   - 沒有 DRI3 的「Turnip + Zink 加速」選項加上 LIBGL_KOPPER_DRI2=1 和 MOZ_WEBRENDER=1（見 ZINK_SW_ENV）
 #   - 「啟用 DRI3 的 Turnip + Zink 加速」選項加上 MOZ_WEBRENDER=1（見 FORCE_WEBRENDER）
 #   - 「高解析度支援」選項連游標和 fcitx5 的選字視窗也放大（見 HIDPI_ENV）
+#   - AVNC、Termux:X11 的桌面用 setsid 啟動，脫離 App 的終端機（見 DESKTOP_OLD）
 #   - 所有 name、description 用 OpenCC（s2twp）轉成繁體；指令本身不動
 #
 # 用法：tiny_yaml.py 輸入 輸出
@@ -45,6 +46,16 @@ FORCE_WEBRENDER = "MOZ_WEBRENDER=1"
 HIDPI_MARK = "GDK_SCALE=2"
 HIDPI_ENV = ("XCURSOR_SIZE=48", "FCITX_CONFIG_DIRS=/usr/share/tc4/hidpi/fcitx5:/etc/xdg/fcitx5")
 HIDPI_NOTE = "游標和輸入法的選字視窗也會一起放大。"
+# 上游的 AVNC、Termux:X11 指令在 App 終端機的互動式 bash 裡把桌面放到背景，桌面的程式全在同一個
+# 背景 process group，控制終端機是 App 的終端機。桌面裡有程式跑 bash -i 時（例如 Claude Desktop
+# 啟動時用 bash -l -i -c 讀環境變數），互動式 bash 發現自己不在前景，就對整個 process group 送
+# SIGTTIN，桌面全部停住，只剩滑鼠能動（2026-12-17 實機查到）。setsid 讓桌面在自己的 session 執行；
+# 脫離以後讀終端機不會再被停住，所以 stdin 也改成 /dev/null，免得搶走 App 終端機的輸入。
+# 停止容器不靠終端機：proot 的 SIGQUIT 會結束所有 tracee，chroot 的 supervisor 依 namespace 找程序。
+# App 也會在容器啟動時把既有容器的這一行換掉（DesktopSessionMigration.kt）
+DESKTOP_OLD = "startxfce4 > /dev/null 2>&1 &"
+DESKTOP_NEW = "setsid startxfce4 < /dev/null > /dev/null 2>&1 &"
+DESKTOP_FEATURES = ("avnc", "x11")
 
 conv = opencc.OpenCC("s2twp")
 
@@ -113,6 +124,20 @@ def main(src, dst):
             hidpi += 1
     if hidpi == 0:
         sys.exit("no high resolution option (%s) in %s" % (HIDPI_MARK, src))
+    desktop = []
+    for feature in data.get("feature") or []:
+        if not isinstance(feature, dict) or feature.get("type") not in DESKTOP_FEATURES:
+            continue
+        command = feature.get("command")
+        if not isinstance(command, str):
+            continue
+        command = command.replace(DESKTOP_OLD, DESKTOP_NEW)
+        feature["command"] = command
+        if DESKTOP_NEW in command:
+            desktop.append(feature["type"])
+    if sorted(desktop) != sorted(DESKTOP_FEATURES):
+        sys.exit("expected '%s' in the %s features of %s, found it in: %s" % (
+            DESKTOP_OLD, " and ".join(DESKTOP_FEATURES), src, " ".join(desktop) or "none"))
     preview = data.get("preview")
     if isinstance(preview, str):
         data["preview"] = preview.replace("Fluent-building-day.png", "Fluent-building-night.png")
@@ -120,8 +145,9 @@ def main(src, dst):
         sys.exit("boot_command has no %s" % LANG_FROM)
     with open(dst, "w", encoding="utf-8") as f:
         yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False, width=1 << 20)
-    print("code: %s, name: %s, LANG replaced: %d, home folders renamed: %d, zink options: %d, zink DRI3 options: %d, high resolution options: %d, text converted: %s" % (
+    print("code: %s, name: %s, LANG replaced: %d, home folders renamed: %d, zink options: %d, zink DRI3 options: %d, high resolution options: %d, desktop setsid: %s, text converted: %s" % (
         CODE, NAME, old.count(LANG_FROM), sum(old.count("/home/tiny/" + k) for k in HOME_DIRS), zink, zink_dri3, hidpi,
+        " ".join(desktop),
         "yes" if old != yaml.safe_dump(data, allow_unicode=True) else "no"))
 
 
